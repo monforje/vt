@@ -1,0 +1,8 @@
+# Вход в тестовое SPA (test/app). Учётка: APP_EMAIL=demo@example.com, APP_PASSWORD=secret
+base_url: http://localhost:8788
+steps:
+  - goto: /login
+  - fill: { selector: '#email', value: '${APP_EMAIL}' }
+  - fill: { selector: '#password', value: '${APP_PASSWORD}' }
+  - click: 'button[type=submit]'
+  - expect_text: Панель

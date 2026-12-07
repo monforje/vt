@@ -1,0 +1,16 @@
+{
+  "name": "vt",
+  "version": "0.2.0",
+  "description": "Визуальная проверка для агентов: vt CLI (скриншоты, матрица вьюпортов × тем за один вход, сценарии, lint вёрстки, axe, журналы сети, дифф прогонов, Lighthouse, k6) + chrome-devtools MCP — всё через Docker",
+  "keywords": [
+    "playwright",
+    "lighthouse",
+    "k6",
+    "screenshots",
+    "visual-regression",
+    "devtools"
+  ],
+  "author": {
+    "name": "dan"
+  }
+}

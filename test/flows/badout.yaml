@@ -1,0 +1,3 @@
+steps:
+  - goto: /login
+  - shot: { out: ../x.png }

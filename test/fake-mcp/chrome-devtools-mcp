@@ -1,0 +1,6 @@
+#!/usr/bin/env node
+// Поддельный MCP-сервер для теста idle-wrap: отвечает на всё, кроме method=hang; пишет start/stop в stderr.
+const rl = require('readline').createInterface({ input: process.stdin });
+console.error('child-start');
+process.on('SIGTERM', () => { console.error('child-stop'); process.exit(0); });
+rl.on('line', (l) => { const m = JSON.parse(l); if (m.id !== undefined && m.method !== 'hang') console.log(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: {} })); });

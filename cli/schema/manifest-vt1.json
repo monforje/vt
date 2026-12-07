@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "vt/1",
+  "title": "vt manifest (stdout --json и .vt/runs/<id>/manifest.json)",
+  "description": "Одна схема для всех команд. Поля только добавляются; старые поля команд сохранены для совместимости.",
+  "type": "object",
+  "required": ["schema", "cmd", "ok", "exit", "exit_code", "warnings"],
+  "properties": {
+    "schema": { "const": "vt/1" },
+    "run_id": { "type": "string" },
+    "cmd": { "type": "string" },
+    "ok": { "type": "boolean" },
+    "exit": { "enum": ["ok", "check_failed", "usage", "page_error", "infra", "slot_timeout", "interrupted", "error"] },
+    "exit_code": { "type": "integer", "minimum": 0 },
+    "duration_ms": { "type": "integer", "minimum": 0 },
+    "run_dir": { "type": "string" },
+    "error": { "type": "string" },
+    "env": { "type": "object", "properties": { "mode": { "type": "string" }, "image": { "type": "string" } } },
+    "context": { "type": "object" },
+    "page": { "type": "object", "properties": { "url": { "type": ["string", "null"] }, "http_status": { "type": ["integer", "null"] }, "title": { "type": ["string", "null"] } } },
+    "artifacts": {
+      "type": "array",
+      "items": {
+        "type": "object", "required": ["kind", "file"],
+        "properties": { "kind": { "type": "string" }, "file": { "type": "string" }, "w": { "type": "integer" }, "h": { "type": "integer" }, "tokens": { "type": "integer" },
+          "step": { "type": "integer" }, "viewport": { "type": "string" }, "theme": { "type": "string" } }
+      }
+    },
+    "steps": { "type": "array", "items": { "type": "object", "required": ["n", "action", "ok"], "properties": { "n": { "type": "integer" }, "action": { "type": "string" }, "ok": { "type": "boolean" }, "ms": { "type": "integer" }, "url_after": { "type": "string" } } } },
+    "diagnostics": {
+      "type": "object",
+      "properties": {
+        "http_errors": { "type": "array" }, "failed_requests": { "type": "array" }, "aborted_requests": { "type": "integer" },
+        "console": { "type": "array" }, "lint": { "type": "array" }, "a11y": { "type": "array" }, "network_log": { "type": "string" }, "console_log": { "type": "string" }
+      }
+    },
+    "warnings": { "type": "array", "items": { "type": "string" } },
+    "failed": { "type": ["object", "null"], "properties": { "step": { "type": "integer" }, "kind": { "type": "string" }, "message": { "type": "string" }, "screenshot": { "type": "string" } } }
+  }
+}

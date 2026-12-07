@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "vt/config-1",
+  "title": "vt.yaml — конфиг проекта (ищется вверх от cwd: vt.yaml или .vt/config.yaml)",
+  "type": "object",
+  "properties": {
+    "base_url": { "type": "string", "description": "База для относительных URL: vt shot /settings" },
+    "auth": {
+      "type": "object", "description": "Профили входа: --auth <имя>",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "login": { "type": "string", "description": "Сценарий входа (путь от vt.yaml)" },
+          "env": { "type": "array", "items": { "type": "string" }, "description": "Переменные окружения, нужные для входа" },
+          "file": { "type": "string", "description": "Где хранить состояние (по умолчанию .vt/auth/<имя>.json)" },
+          "check": { "type": "object", "required": ["url"], "properties": { "url": { "type": "string" }, "expect": { "type": "integer" } } }
+        }
+      }
+    },
+    "defaults": {
+      "type": "object",
+      "properties": {
+        "viewport": { "type": "string" },
+        "viewports": { "type": ["array", "string"] },
+        "themes": { "type": ["array", "string"] },
+        "theme": { "type": "object", "description": "Как приложение хранит тему",
+          "properties": { "storage": { "type": "object", "properties": { "key": { "type": "string" }, "values": { "type": "object" } } },
+            "attr": { "type": "object", "properties": { "name": { "type": "string" }, "values": { "type": "object" } } },
+            "class": { "type": "object", "properties": { "values": { "type": "object" } } } } },
+        "ready": { "type": "object", "properties": { "not": { "type": ["string", "null"] }, "selector": { "type": "string" }, "timeout": { "type": "number" }, "settle": { "type": "boolean" } } },
+        "local_storage": { "type": "object" },
+        "headers": { "type": "object" },
+        "init_script": { "type": "string" },
+        "routes": { "type": "array" },
+        "fail_on": { "type": "string" }
+      }
+    },
+    "naming": { "type": "string", "description": "Шаблон имени кадра матрицы: {name} {viewport} {theme} {i}" },
+    "limits": { "type": "object", "properties": { "slots": { "type": "integer" }, "memory": { "type": "string" }, "cpus": { "type": ["number", "string"] }, "job_timeout": { "type": ["integer", "string"] }, "slot_timeout": { "type": ["integer", "string"] } } },
+    "plugins": { "type": ["array", "string"] }
+  }
+}

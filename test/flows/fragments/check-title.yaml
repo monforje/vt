@@ -1,0 +1,3 @@
+steps:
+  - expect_text: '{{title}}'
+  - expect_value: { selector: '#title', contains: '{{title}}' }

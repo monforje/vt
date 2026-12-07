@@ -1,0 +1,8 @@
+:root{color-scheme:light dark;--bg:#fff;--fg:#1a1a1a;--accent:#0b5fff}
+@media (prefers-color-scheme:dark){:root{--bg:#121212;--fg:#eee;--accent:#6ea0ff}}
+body{margin:0;font:16px/1.5 system-ui,sans-serif;background:var(--bg);color:var(--fg)}
+header,main{max-width:40rem;margin:0 auto;padding:1rem}
+nav a{margin-right:1rem;color:var(--accent)}
+button{font:inherit;padding:.5rem 1rem;border:0;border-radius:.4rem;background:var(--accent);color:#fff;cursor:pointer}
+input{font:inherit;padding:.4rem;margin:.25rem 0}
+#result{min-height:1.5rem;font-weight:600}

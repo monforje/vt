@@ -1,0 +1,12 @@
+# Конфиг тестового проекта для приёмки vt (test/accept.sh копирует test/flows в рабочий каталог)
+base_url: http://localhost:8788
+auth:
+  app:
+    login: login.yaml
+    env: [APP_EMAIL, APP_PASSWORD]
+    check: { url: /api/me, expect: 200 }
+defaults:
+  viewports: [320x700, 768x1024, 1440x900, 1920x1080]
+  themes: [light, dark]
+  theme: { storage: { key: 'app:theme' } }
+naming: '{name}/{viewport}-{theme}.png'

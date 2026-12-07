@@ -1,0 +1,63 @@
+[env]
+_.path = ["{{config_root}}/bin"]
+BASE_URL = "http://localhost:8787"
+
+[tasks.build]
+description = "Собрать CLI (Rust, в Docker) и Docker-образ"
+run = "vt build"
+
+[tasks."cli:test"]
+description = "Юнит-тесты Rust-CLI (в Docker)"
+run = "cli/build.sh --test"
+
+[tasks.up]
+description = "Поднять тестовый сайт (http://localhost:8787)"
+run = "docker compose -f test/compose.yaml up -d --wait"
+
+[tasks.down]
+description = "Остановить тестовый сайт"
+run = "docker compose -f test/compose.yaml down"
+
+[tasks."test:vt"]
+description = "E2E команд vt: shot, grid, snap, check, diff, img, lh"
+depends = ["up"]
+run = "test/e2e.sh"
+
+[tasks."test:accept"]
+description = "Приёмка vt: раздел 10 docs/review-2026-11-18.md + P1–P3 на тестовом SPA (test/app)"
+depends = ["up"]
+run = "test/accept.sh"
+
+[tasks."test:idle-wrap"]
+description = "idle-wrap MCP: учёт запросов по id, отмена, истечение (без браузера)"
+run = "test/idle-wrap-test.sh"
+
+[tasks."test:pw"]
+description = "Playwright: тесты сайта через vt pw"
+depends = ["up"]
+run = "mkdir -p .vt/shots && vt pw test -c test/playwright.config.cjs"
+
+[tasks."test:k6"]
+description = "k6: browser-сценарий и нагрузка"
+depends = ["up"]
+run = """
+mkdir -p .vt/shots
+vt k6 run --quiet test/k6-browser.js
+vt k6 run --quiet test/k6-load.js
+"""
+
+[tasks."test:mcp"]
+description = "chrome-devtools MCP: тем же docker-запуском, что в .mcp.json"
+depends = ["up"]
+run = "test/mcp-smoke.sh"
+
+[tasks.test]
+description = "Всё сразу (последовательно)"
+run = [
+  { task = "cli:test" }, { task = "test:vt" }, { task = "test:pw" },
+  { task = "test:k6" }, { task = "test:mcp" }, { task = "test:idle-wrap" }, { task = "test:accept" },
+]
+
+[tasks.clean]
+description = "Удалить артефакты (.vt)"
+run = "rm -rf .vt"

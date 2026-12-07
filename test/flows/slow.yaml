@@ -1,0 +1,4 @@
+steps:
+  - goto: /login
+  - wait: 4000
+  - shot: a.png

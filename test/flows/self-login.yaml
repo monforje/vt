@@ -1,0 +1,8 @@
+# Сценарий сам входит поверх протухшей сессии (allow_stale): vt не должен входить заново и повторять шаги
+allow_stale: true
+steps:
+  - goto: /
+  - fill: { selector: '#email', value: '${APP_EMAIL}' }
+  - fill: { selector: '#password', value: '${APP_PASSWORD}' }
+  - click: 'button[type=submit]'
+  - expect_text: Панель

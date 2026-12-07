@@ -1,0 +1,12 @@
+# Проверка env-подстановки, expect_*, crop_around, destructive. Нужен VT_TEST_NAME в окружении.
+base_url: http://localhost:8787
+steps:
+  - goto: /
+  - fill: { selector: '#name', value: '${VT_TEST_NAME}' }
+  - click: 'button:has-text("Greet")'
+  - expect_text: { selector: '#result', text: 'Hello, ${VT_TEST_NAME}' }
+  - expect_visible: '#form'
+  - shot: { out: crop.png, crop_around: '#form', pad: 20, highlight: ['#form'] }
+  - click: '#inc'
+    destructive: true
+  - shot: { out: after.png }

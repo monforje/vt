@@ -1,0 +1,5 @@
+title: Гайд с out из файла
+guide: { out: __OUT__ }
+steps:
+  - goto: /login
+  - shot: { title: Вход }

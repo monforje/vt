@@ -1,0 +1,4 @@
+job_timeout: 5
+steps:
+  - goto: /login
+  - wait: 60000

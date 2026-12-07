@@ -1,0 +1,16 @@
+# Демо-сценарий для `vt flow` / `vt guide` против тестового сайта
+title: Тестовый сайт — руководство
+base_url: http://localhost:8787
+steps:
+  - wait_http: /
+  - goto: /
+  - shot:
+      out: 01-home.png
+      title: Главная
+      caption: Страница с формой приветствия.
+      highlight: ['#inc', '#form']
+  - fill: { selector: '#name', value: Dan }
+  - click: 'button:has-text("Greet")'
+  - wait_for: '#result:not(:empty)'
+  - snap: { selector: '#result' }
+  - shot: { out: 02-greeted.png, title: Приветствие, caption: После отправки появляется текст., highlight: ["#result"] }

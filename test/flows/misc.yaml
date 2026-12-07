@@ -1,0 +1,7 @@
+# Шум в stdout из script, JPEG-кадр, остановка перед destructive
+steps:
+  - goto: /login
+  - script: "console.log('шум из шага script'); process.stdout.write('ещё шум\\n'); return 1"
+  - shot: { out: login.jpg }
+  - click: '#email'
+    destructive: true

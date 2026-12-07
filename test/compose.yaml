@@ -1,0 +1,23 @@
+# Тестовые сайты (только loopback; инструменты ходят через --network host):
+#   site — статика на http://localhost:8787; spa — SPA для приёмки vt на http://localhost:8788
+name: vt-test-site
+services:
+  site:
+    image: nginx:alpine
+    ports: ["127.0.0.1:8787:80"]
+    volumes: ["./site:/usr/share/nginx/html:ro"]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+  spa:
+    image: node:24-slim
+    command: ["node", "/app/server.js"]
+    ports: ["127.0.0.1:8788:8788"]
+    volumes: ["./app:/app:ro"]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8788/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 2s
+      timeout: 2s
+      retries: 15

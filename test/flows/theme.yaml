@@ -1,0 +1,4 @@
+# --theme dark должен записать app:theme=dark в localStorage до загрузки (ключ — из vt.yaml defaults.theme.storage)
+steps:
+  - goto: /login
+  - eval: { script: "localStorage.getItem('app:theme') + '/' + document.documentElement.dataset.theme", expect: dark/dark }

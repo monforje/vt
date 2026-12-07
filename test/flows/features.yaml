@@ -1,0 +1,36 @@
+# Возможности языка сценариев на тестовом SPA (запуск: vt flow features.yaml --auth app)
+title: Возможности сценариев
+vars: { rows: [1, 40] }
+steps:
+  - goto: /
+  - expect_text: Панель
+  - eval: { script: "document.querySelectorAll('.row').length", as: count, expect: 40 }
+  - each:
+      in: '{{rows}}'
+      as: n
+      steps:
+        - scroll_into_view: '.row:nth-child({{n}})'
+  - wait_for_stable: { selector: '#list', ms: 300 }
+  - expect_request: { method: GET, path: /api/maybe401, status: 401 }
+  - expect_no_http_errors: {}
+    soft: true
+  - upload: { selector: '#file', files: [upload.txt] }
+  - click: '#upload'
+  - expect_text: 'Загружено: upload.txt'
+  - set_storage: { key: 'app:theme', value: dark, reload: true }
+  - eval: { script: "document.documentElement.dataset.theme", expect: dark }
+  - include: { file: fragments/check-title.yaml, with: { title: Панель } }
+  - greet: { name: '{{count}}' }
+  - route: { url: '**/api/me', status: 500, json: { error: mocked } }
+  - goto: /
+  - snap: { selector: header, out: header-after-mock }
+  - unroute: '**/api/me'
+  - matrix:
+      viewports: [375x667, 1280x800]
+      themes: [light, dark]
+      steps:
+        - goto: /
+        - expect_text: Панель
+        - shot: { out: home.png }
+  - lint: {}
+  - a11y: { impact: critical }

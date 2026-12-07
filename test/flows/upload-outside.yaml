@@ -1,0 +1,3 @@
+steps:
+  - goto: /
+  - upload: { selector: '#file', files: [../outside.txt] }

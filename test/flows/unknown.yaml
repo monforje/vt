@@ -1,0 +1,6 @@
+base_url: http://localhost:8788
+colour: blue
+steps:
+  - goto: /login
+  - fill: { selector: '#email', value: x, typo_key: 1 }
+  - shot: login.png
