@@ -14,13 +14,14 @@ const SERVER: &str = include_str!("../docker/server.cts");
 const CLIENT: &str = include_str!("../docker/client.cts");
 const PW_DEFAULT: &str = include_str!("../docker/playwright.default.cjs");
 const INSPECT: &str = include_str!("../docker/inspect.cts");
+const IDLE_WRAP: &str = include_str!("../../mcp/idle-wrap.cjs");
 
 /// Репозиторий образа. VT_REPO позволяет вести разработку vt рядом с рабочей версией, не трогая её образ и сервер.
 pub fn repo() -> String { std::env::var("VT_REPO").unwrap_or_else(|_| "vibe-harness/vt".into()) }
 
 pub fn hash() -> String {
     let mut h: u64 = 0xcbf29ce484222325;
-    for part in [DOCKERFILE, CAPTURE, SERVER, CLIENT, PW_DEFAULT, INSPECT] {
+    for part in [DOCKERFILE, CAPTURE, SERVER, CLIENT, PW_DEFAULT, INSPECT, IDLE_WRAP] {
         for b in part.bytes() {
             h ^= b as u64;
             h = h.wrapping_mul(0x100000001b3);
@@ -170,6 +171,7 @@ fn build_inner() -> Result<()> {
     std::fs::write(dir.join("lib/client.cts"), CLIENT)?;
     std::fs::write(dir.join("lib/playwright.default.cjs"), PW_DEFAULT)?;
     std::fs::write(dir.join("lib/inspect.cts"), INSPECT)?;
+    std::fs::write(dir.join("lib/idle-wrap.cjs"), IDLE_WRAP)?;
     let mut c = docker();
     c.args(["build", "--progress=plain", "-t", &tag(), "-t", &latest()]).arg(&dir);
     c.stdout(Stdio::null());
@@ -403,4 +405,30 @@ impl Spec {
         let out = exec(c, Some(&name), timeout + Duration::from_secs(10), true)?;
         Ok(JobOut { out, mode: "cold" })
     }
+}
+
+/// Запустить chrome-devtools MCP-сервер поверх stdio в Docker-контейнере (с idle-wrap).
+pub fn mcp() -> Result<i32> {
+    ensure_image()?;
+    let (chrome, _) = chrome_dir()?;
+    let meta = std::fs::metadata("/proc/self")?;
+    let mem = std::env::var("VT_MCP_MEMORY").unwrap_or_else(|_| "2g".into());
+    let cpus = std::env::var("VT_MCP_CPUS").unwrap_or_else(|_| "2".into());
+    let mut c = docker();
+    c.args([
+        "run", "-i", "--rm", "--init", "--network", "host", "--shm-size=1g",
+        "--memory", &mem, "--memory-swap", &mem, "--cpus", &cpus, "--pids-limit", "1024",
+        "--label", "vt.role=mcp",
+        "--label", &format!("vt.owner={}", std::process::id()),
+        "--user", &format!("{}:{}", meta.uid(), meta.gid()),
+        "-v", &format!("{}:/opt/chrome:ro", chrome.display()),
+        "--entrypoint", "node",
+        &tag(),
+        "/usr/local/lib/vt/idle-wrap.cjs",
+        "--executablePath", "/opt/chrome/chrome-headless-shell",
+        "--headless", "--isolated", "--chromeArg=--no-sandbox",
+        "--acceptInsecureCerts", "--no-usage-statistics", "--no-performance-crux",
+    ]);
+    let st = c.status().context("не удалось запустить docker для MCP")?;
+    Ok(st.code().unwrap_or(1))
 }

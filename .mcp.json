@@ -1,19 +1,8 @@
 {
   "mcpServers": {
     "chrome-devtools": {
-      "command": "docker",
-      "args": [
-        "run", "-i", "--rm", "--init", "--network", "host", "--shm-size=1g",
-        "--memory", "2g", "--memory-swap", "2g", "--cpus", "2", "--pids-limit", "1024", "--label", "vt.role=mcp",
-        "-v", "${CLAUDE_PLUGIN_ROOT}/mcp/idle-wrap.cjs:/opt/idle-wrap.cjs:ro",
-        "-v", "${HOME}/.cache/vibe-harness/chrome-headless-shell:/opt/chrome:ro",
-        "--entrypoint", "node",
-        "vibe-harness/vt:latest",
-        "/opt/idle-wrap.cjs",
-        "--executablePath", "/opt/chrome/chrome-headless-shell",
-        "--headless", "--isolated", "--chromeArg=--no-sandbox",
-        "--acceptInsecureCerts", "--no-usage-statistics", "--no-performance-crux"
-      ]
+      "command": "vt",
+      "args": ["mcp"]
     }
   }
 }

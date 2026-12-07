@@ -58,7 +58,7 @@ limits: { slots: 2, memory: 3g, job_timeout: 180s }
 plugins: [.vt/plugins]                       # шаги-плагины
 ```
 
-**Вход:** `vt login app` — войти по профилю и сохранить `.vt/auth/app.json`. Дальше `--auth app` у любой команды. Если сессия протухла (по `check`, по редиректу на `/login`), vt **сам входит заново** по профилю и повторяет задание (`warnings: auth_relogin…`); если профиля или переменных нет — `exit 3` и `auth_stale` за ~1 с. Демо-учётки ищи в проекте (CLAUDE.md, README, seed, `.env.example`), пароль — в переменную окружения.
+**Вход:** `vt login app` — войти по профилю и сохранить `.vt/auth/app.json`. Дальше `--auth app` у любой команды. Если сессия протухла (по `check`, по редиректу на `/login`), vt **сам входит заново** по профилю и повторяет задание (`warnings: auth_relogin…`); если профиля или переменных нет — `exit 3` и `auth_stale` за ~1 с. Демо-учётки ищи в проекте (AGENTS.md, CLAUDE.md, README, seed, `.env.example`), пароль — в переменную окружения.
 
 ## Команды
 

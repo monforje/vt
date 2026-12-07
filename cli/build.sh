@@ -10,7 +10,7 @@ mkdir -p "$CACHE/home" "$CACHE/target"
 cargo() {
   docker run --rm --user "$(id -u):$(id -g)" \
     -e CARGO_HOME=/cache/home -e CARGO_TARGET_DIR=/cache/target -e HOME=/tmp \
-    -v "$CACHE":/cache -v "$HERE":/src -w /src \
+    -v "$CACHE":/cache -v "$HERE/..":/repo -w /repo/cli \
     rust:alpine cargo "$@"
 }
 
