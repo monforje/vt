@@ -20,15 +20,32 @@ const pngSize = (f: string) => {
   return { w: 0, h: 0 };
 };
 
-// Путь хоста внутри проекта → путь в контейнере (холодный режим монтирует проект в /work, serve — по тому же пути).
+// Путь хоста внутри проекта → путь контейнера (serve на Windows монтирует home в /vt-home).
+const windowsPaths = process.env.VT_WINDOWS_PATHS === '1';
+const hostPath = (p: string) => windowsPaths ? p.replace(/^\\\\\?\\UNC\\/i, '\\\\').replace(/^\\\\\?\\/, '').replace(/\\/g, '/') : p;
 function mapPath(p: string) {
-  const h = spec.host_cwd;
-  if (h && path.isAbsolute(p) && (p === h || p.startsWith(h + '/'))) return path.join(process.cwd(), p.slice(h.length));
-  return p;
+  const h = hostPath(spec.host_cwd || '').replace(/\/$/, '');
+  const n = hostPath(p);
+  const host = windowsPaths ? h.toLowerCase() : h;
+  const candidate = windowsPaths ? n.toLowerCase() : n;
+  if (host && (candidate === host || candidate.startsWith(host + '/'))) return path.join(process.cwd(), n.slice(h.length));
+  if (windowsPaths && /^(?:[a-z]:|\/\/)/i.test(n)) throw tagged('usage', `путь вне проекта: ${p}`);
+  return n;
 }
 
-// Локальные стенды (localhost, *.localhost, 127.x, ::1) почти всегда с самоподписанным CA — не падаем на сертификате.
-const isLocal = (u: string) => { try { const h = new URL(u).hostname; return h === 'localhost' || h.endsWith('.localhost') || /^127\./.test(h) || h === '[::1]'; } catch { return false; } };
+// Docker Desktop: loopback внутри VM — не loopback хоста. Переносим только host прямых HTTP(S) URL.
+function hostUrl(u: string) {
+  if (process.env.VT_DOCKER_DESKTOP !== '1') return u;
+  try {
+    const parsed = new URL(u);
+    if (!['http:', 'https:'].includes(parsed.protocol) || !['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname)) return u;
+    parsed.hostname = 'host.docker.internal';
+    return parsed.href;
+  } catch { return u; }
+}
+
+// Локальные стенды часто с самоподписанным CA.
+const isLocal = (u: string) => { try { const h = new URL(u).hostname; return h === 'localhost' || h.endsWith('.localhost') || /^127\./.test(h) || h === '[::1]' || h === 'host.docker.internal'; } catch { return false; } };
 
 // Считаем «живые» запросы страницы (документы, скрипты, fetch/xhr, картинки…). WebSocket/SSE/media не в счёте —
 // поэтому SPA с вечными соединениями не заставляет ждать потолок, а быстрая страница не ждёт лишние 500 мс networkidle.
@@ -103,12 +120,21 @@ const envsub = (v: any): any => typeof v === 'string' ? v.replace(/\$\{([A-Za-z_
 // Подсказка при сбое: что реально есть на экране (кнопки, ссылки, поля).
 async function pageHints(page: any) {
   return page.evaluate(() => {
-    const vis = e => { const r = e.getBoundingClientRect(), cs = getComputedStyle(e); return r.width > 0 && r.height > 0 && cs.visibility !== 'hidden' && cs.display !== 'none'; };
+    const vis = e => {
+      if (e.closest('[inert],[aria-hidden=true]')) return false;
+      const r = e.getBoundingClientRect(), cs = getComputedStyle(e);
+      return r.width > 0 && r.height > 0 && cs.visibility === 'visible';
+    };
     const out = [];
+    const groups = [[], [], []];
     for (const e of document.querySelectorAll('button,a[href],[role=button],[role=link],[role=tab],[role=menuitem],input:not([type=hidden]),select,textarea')) {
+      const dialog = e.closest('dialog[open],[role=dialog],[role=alertdialog]');
+      groups[dialog && vis(dialog) ? 0 : e.closest('main,[role=main]') ? 1 : 2].push(e);
+    }
+    for (const e of groups.flat()) {
       if (!vis(e)) continue;
       const tag = e.tagName.toLowerCase(), role = e.getAttribute('role');
-      const text = (e.getAttribute('aria-label') || e.innerText || e.value || '').trim().replace(/\s+/g, ' ').slice(0, 50);
+      const text = (e.getAttribute('aria-label') || e.innerText || '').trim().replace(/\s+/g, ' ').slice(0, 50);
       if (['input', 'select', 'textarea'].includes(tag)) {
         const id = e.id ? '#' + e.id : e.name ? `[name=${e.name}]` : '';
         out.push(`${tag}${id}${e.type && tag === 'input' ? '(' + e.type + ')' : ''}${e.placeholder ? ' placeholder="' + e.placeholder.slice(0, 30) + '"' : ''}`);
@@ -297,7 +323,7 @@ function trackDiag(page: any, item?: number) {
 const RETRY = /ERR_(NETWORK_CHANGED|CONNECTION_(RESET|CLOSED|REFUSED|TIMED_OUT)|NAME_NOT_RESOLVED|INTERNET_DISCONNECTED|EMPTY_RESPONSE|ADDRESS_UNREACHABLE)/;
 async function gotoRetry(page: any, url: string, waitUntil: string, timeout: number) {
   for (let i = 1; ; i++) {
-    try { return await page.goto(url, { waitUntil, timeout }); }
+    try { return await page.goto(hostUrl(url), { waitUntil, timeout }); }
     catch (e: any) {
       if (i < 3 && RETRY.test(String(e.message))) { await new Promise(r => setTimeout(r, 500 * i)); continue; }
       throw tagged('page', `не открылась ${url}: ${firstLine(e)}`);
@@ -366,7 +392,7 @@ async function authPrecheck(browser: any) {
   if (!c || !c.url || !authLoaded() || spec.allow_stale) return null; // allow_stale: сценарий входит сам
   const ctx = await newCtx(browser, { w: 800, h: 600, url: c.url, noTrace: true });
   try {
-    const st = await ctx.request.get(c.url, { timeout: 5000, maxRedirects: 0 }).then((r: any) => r.status()).catch((e: any) => 'error: ' + firstLine(e));
+    const st = await ctx.request.get(hostUrl(c.url), { timeout: 5000, maxRedirects: 0 }).then((r: any) => r.status()).catch((e: any) => 'error: ' + firstLine(e));
     if (st === (c.expect || 200)) return null;
     return `сессия протухла: ${c.url} вернул ${st}, ожидалось ${c.expect || 200}`;
   } finally { await closeCtx(ctx); }
@@ -398,9 +424,11 @@ async function pool<T, R>(items: T[], n: number, fn: (x: T, i: number) => Promis
 }
 
 async function inspect(page: any, o: any, res: any) {
-  if (o.lint) res.lint = await page.evaluate(lintInPage, typeof o.lint === 'object' ? o.lint : {}).catch((e: any) => [{ rule: 'lint_error', text: firstLine(e) }]);
+  if (o.lint) res.lint = await runLint(page, typeof o.lint === 'object' ? o.lint : {}).catch((e: any) => [{ rule: 'lint_error', text: firstLine(e) }]);
   if (o.a11y) res.a11y = await axe(page, typeof o.a11y === 'object' ? o.a11y : {}).catch((e: any) => [{ id: 'axe_error', impact: 'critical', help: firstLine(e), nodes: 0 }]);
 }
+
+const runLint = (page: any, o: any) => page.evaluate(lintInPage, { ...o, ignore: spec.lint_ignore || [] });
 
 async function shots(browser: any) {
   let stateSaved = false;
@@ -445,6 +473,19 @@ function compactDom(root, depthMax) {
   return lines.join('\n');
 }
 
+// Снимок виртуализированного списка показывает только существующий DOM.
+function scrollableIn(root: Element) {
+  const out: { selector: string; top: number; height: number; scroll_height: number }[] = [];
+  for (const el of new Set([root, ...root.querySelectorAll('*')])) {
+    if (out.length >= 8) break;
+    if (!el.clientWidth || !el.clientHeight || el.scrollHeight <= el.clientHeight + 2 || getComputedStyle(el).visibility !== 'visible') continue;
+    if (!/^(auto|scroll|overlay)$/.test(getComputedStyle(el).overflowY)) continue;
+    const selector = el.id ? '#' + CSS.escape(el.id) : el.localName;
+    out.push({ selector, top: Math.round(el.scrollTop), height: el.clientHeight, scroll_height: el.scrollHeight });
+  }
+  return out;
+}
+
 async function snap(browser: any) {
   let failedSnap = false;
   const { ctx, page, status, diag, warnings } = await open(browser, { url: spec.url, w: spec.w, h: spec.h });
@@ -458,7 +499,7 @@ async function snap(browser: any) {
     }
     const max = spec.max_chars || 8000, full = text.length;
     if (spec.storage_out && spec.save_state && !warnings.includes('auth_stale')) await ctx.storageState({ path: spec.storage_out }).catch(() => {});
-    return { ok: true, url: spec.url, final_url: page.url(), title: await page.title(), status, chars: full, truncated: full > max, text: text.slice(0, max), warnings, ...diag };
+    return { ok: true, url: spec.url, final_url: page.url(), title: await page.title(), status, chars: full, truncated: full > max, text: text.slice(0, max), warnings, ...diag, scrollable: await loc.evaluate(scrollableIn) };
   } catch (e) { failedSnap = true; throw e; } finally { await closeCtx(ctx, failedSnap); }
 }
 
@@ -485,6 +526,26 @@ async function inspectMode(browser: any) {
 // ── flow / guide: декларативный сценарий (goto, fill, click, wait_for, shot…) ──
 const esc = (s: any) => String(s ?? '').replace(/[&<>"]/g, (c: string) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' } as any)[c]);
 const norm = (v: any) => (typeof v === 'string' ? { selector: v } : v || {});
+
+// Обычный text= — подстрока с нормализацией пробелов Playwright (включая NBSP).
+// Кавычки, regex и цепочки селекторов оставляем родному движку селекторов.
+function flowLocator(page: any, sel: string) {
+  const text = sel?.startsWith('text=') ? sel.slice(5) : '';
+  return text && !/^["'/]|>>/.test(text) ? page.getByText(text) : page.locator(sel);
+}
+
+async function locatorFailure(e: any, locator: any, selector: string, indexed: boolean) {
+  if (kindOf(e, 'step') !== 'step') return e;
+  const raw = String(e.message || e);
+  const strictCount = raw.match(/strict mode violation:[^\n]*?resolved to (\d+) elements/)?.[1];
+  // Сохраняем число из момента strict mode: DOM мог измениться после ошибки.
+  const count = strictCount ? Number(strictCount) : await locator.count().catch(() => null);
+  const matches = count === null ? '' : `; matched ${count} elements`;
+  const msg = strictCount ? `неоднозначный локатор ${selector}${matches}; уточните селектор или задайте nth` : firstLine(e) + matches;
+  const log = raw.split(/\r?\n/).slice(1).map(s => s.trim().replace(/^(?:\d+\s*×\s*)?-\s*/, ''));
+  const reason = log.filter(s => /intercepts pointer events|element is not |element was detached|outside of the viewport|unexpected value/.test(s)).pop();
+  return tagged('step', `${msg}${reason ? '; ' + reason.slice(0, 250) : ''}${indexed ? `; ${selector} (nth)` : strictCount ? '' : `; ${selector}`}`);
+}
 
 async function guideOut(browser, g, title, shotsDone) {
   const body = shotsDone.map((s, i) => `<section><h2><span>${i + 1}</span>${esc(s.title || 'Шаг ' + (i + 1))}</h2>`
@@ -562,11 +623,19 @@ async function flow(browser: any) {
     };
     // быстрый отказ: элемента нет в DOM — ошибка за attach_timeout (5 с), а не за полный таймаут действия
     const loc = async (sel: string, t?: number) => {
-      const l = page.locator(sel).first();
+      const l = flowLocator(page, sel).first();
       const at = Math.min(t || spec.timeout || 15000, spec.attach_timeout || 5000);
       const ok = await l.waitFor({ state: 'attached', timeout: at }).then(() => true, () => false);
       if (!ok) throw tagged('step', `элемента нет в DOM за ${at / 1000} с: ${sel}`);
       return l;
+    };
+    const target = (o: any, act: string) => {
+      if (typeof o.selector !== 'string' || !o.selector.trim()) throw tagged('usage', `${act}: нужен selector`);
+      const l = flowLocator(page, o.selector);
+      if (o.nth === undefined) return l;
+      const n = typeof o.nth === 'string' && /^\d+$/.test(o.nth) ? Number(o.nth) : o.nth;
+      if (!Number.isSafeInteger(n) || n < 0) throw tagged('usage', `${act}: nth должен быть целым числом ≥ 0`);
+      return l.nth(n);
     };
     const textOf = async (o: any) => {
       // видимый текст ИЛИ значения полей/комбобоксов (D12)
@@ -594,19 +663,35 @@ async function flow(browser: any) {
         case 'check': await (await loc(norm(v).selector)).check(); break;
         case 'uncheck': await (await loc(norm(v).selector)).uncheck(); break;
         case 'hover': await (await loc(norm(v).selector)).hover(); await page.waitForTimeout(200); break;
-        case 'click': await (await loc(norm(v).selector)).click(); await settle(page); checkStale(); break;
+        case 'click': {
+          const o = norm(v), l = target(o, act);
+          const timeout = st.timeout || spec.timeout || 15000, started = Date.now();
+          const at = Math.min(timeout, spec.attach_timeout || 5000);
+          try { await l.waitFor({ state: 'attached', timeout: at }); }
+          catch (e: any) {
+            if (e.name === 'TimeoutError') throw tagged('step', `элемента нет в DOM за ${at / 1000} с: ${o.selector}${o.nth === undefined ? '' : ` (nth: ${o.nth})`}`);
+            throw await locatorFailure(e, l, o.selector, o.nth !== undefined);
+          }
+          try { await l.click({ timeout: Math.max(1, timeout - (Date.now() - started)) }); }
+          catch (e) { throw await locatorFailure(e, l, o.selector, o.nth !== undefined); }
+          await settle(page); checkStale(); break;
+        }
         case 'dblclick': await (await loc(norm(v).selector)).dblclick(); await settle(page); break;
         case 'wait': await page.waitForTimeout(typeof v === 'number' ? v : norm(v).ms || 500); break;
         case 'wait_for': {
           const o = norm(v);
-          if (o.url) await page.waitForURL(o.url, { timeout: o.timeout });
-          else await page.locator(o.selector).first().waitFor({ state: o.state || 'visible', timeout: o.timeout });
+          if (o.url) await page.waitForURL(hostUrl(o.url), { timeout: o.timeout });
+          else {
+            const l = target(o, act);
+            try { await l.waitFor({ state: o.state || 'visible', timeout: o.timeout }); }
+            catch (e) { throw await locatorFailure(e, l, o.selector, o.nth !== undefined); }
+          }
           break;
         }
         case 'wait_http': { // ждать готовности стенда: GET url, пока не 2xx/3xx (по умолчанию до 60 с)
           const o = typeof v === 'string' ? { url: v } : v; const end = Date.now() + (o.timeout || 60000);
           let ok = false;
-          while (Date.now() < end && !ok) { ok = await ctx.request.get(abs(o.url), { timeout: 5000 }).then((r: any) => r.status() < 400).catch(() => false); if (!ok) await new Promise(r => setTimeout(r, 1000)); }
+          while (Date.now() < end && !ok) { ok = await ctx.request.get(hostUrl(abs(o.url)), { timeout: 5000 }).then((r: any) => r.status() < 400).catch(() => false); if (!ok) await new Promise(r => setTimeout(r, 1000)); }
           if (!ok) throw tagged('page', `${o.url} не ответил за ${(o.timeout || 60000) / 1000} с`);
           break;
         }
@@ -693,20 +778,21 @@ async function flow(browser: any) {
         case 'save_auth': await saveState(); break;
         case 'snap': {
           const o = norm(v);
-          let t = o.dom ? await page.locator(o.selector || 'body').first().evaluate(compactDom, o.depth || 12) : await page.locator(o.selector || 'body').first().ariaSnapshot();
+          const l = page.locator(o.selector || 'body').first();
+          let t = o.dom ? await l.evaluate(compactDom, o.depth || 12) : await l.ariaSnapshot();
           if (o.interactive) t = t.split('\n').filter((l: string) => INTERACTIVE.test(l)).join('\n');
-          const rec: any = { step: idx, text: t.slice(0, o.max_chars || 4000) };
+          const rec: any = { step: idx, text: t.slice(0, o.max_chars || 4000), scrollable: await l.evaluate(scrollableIn) };
           if (o.out) { const f = path.join(runDir(), 'snaps', o.out.endsWith('.txt') ? o.out : o.out + '.txt'); fs.writeFileSync(safeOut(f), t); rec.file = f; rec.text = t.slice(0, 300); }
           texts.push(rec);
           break;
         }
-        case 'lint': { const o = v && typeof v === 'object' ? v : {}; const r = await page.evaluate(lintInPage, o); lints.push(...r.map((x: any) => ({ step: idx, ...x }))); if (o.fail && r.length) throw new Error(`lint: ${r.length} нарушений, первое: ${r[0].rule} ${r[0].selector}`); break; }
+        case 'lint': { const o = v && typeof v === 'object' ? v : {}; const r = await runLint(page, o); lints.push(...r.map((x: any) => ({ step: idx, ...x }))); if (o.fail && r.length) throw new Error(`lint: ${r.length} нарушений, первое: ${r[0].rule} ${r[0].selector || r[0].text}`); break; }
         case 'a11y': { const o = v && typeof v === 'object' ? v : {}; const r = await axe(page, o); a11ys.push(...r.map((x: any) => ({ step: idx, ...x }))); if (o.fail && r.length) throw new Error(`a11y: ${r.length} нарушений, первое: ${r[0].id} (${r[0].impact})`); break; }
         case 'shot': {
           const o = typeof v === 'string' ? { out: v } : v || {};
           let name = o.out || `${String(done.length + 1).padStart(2, '0')}.png`;
           if (matrixTag) name = name.replace(/(\.\w+)?$/, (ext: string) => `-${matrixTag.viewport}-${matrixTag.theme}${ext || '.png'}`);
-          const out = path.isAbsolute(name) || name.includes('/') ? name : path.join(outDir, name);
+          const out = path.isAbsolute(mapPath(name)) || hostPath(name).includes('/') ? name : path.join(outDir, name);
           const outC = safeOut(out);
           if (o.wait) await page.waitForTimeout(o.wait);
           const sw: string[] = [];

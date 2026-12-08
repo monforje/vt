@@ -48,6 +48,17 @@ const badPage = page(`<main style="padding:16px"><h1>Заказы — ошибк
 <form><button type=button>Удалить</button><button type=button>Удалить</button></form>
 <p lang=zh>中文 日本語 한국어 ✅</p></main>`, '');
 
+const reviewPage = page(`<nav id=toolbar>${Array.from({length: 35}, (_, i) => `<button>Навигация ${i}</button>`).join('')}<span id=nav-noise style="color:#bbb">Меню</span></nav>
+<main id=review-main>
+  <button id=vat-first>С НДС&nbsp;22&nbsp;%</button><button id=vat-second>С НДС&#8239;22&#8239;%</button><output id=clicked></output>
+  <div style="position:relative;height:50px"><button id=blocked>Перекрытая кнопка</button><div id=blocker style="position:absolute;inset:0 auto auto 0;width:250px;height:45px"></div></div>
+  <section id=decorations style="color:#bbb">${'<span>—</span>'.repeat(20)}</section>
+  <p id=real-contrast style="color:#bbb">Проверяемый текст</p>
+  <div style="width:1600px;height:1400px"></div>
+</main>
+<div role=dialog id=review-dialog style="position:fixed;right:30px;top:150px;background:white"><button>Действие диалога</button></div>`,
+`for(const button of document.querySelectorAll('[id^=vat-]')) button.onclick=()=>document.querySelector('#clicked').textContent=button.id;`);
+
 const sid = req => (/(?:^|; )sid=([a-f0-9]+)/.exec(req.headers.cookie || '') || [])[1];
 const json = (res, code, o, h = {}) => { res.writeHead(code, { 'content-type': 'application/json', ...h }); res.end(JSON.stringify(o)); };
 
@@ -72,6 +83,7 @@ http.createServer((req, res) => {
   if (url.pathname === '/api/slow') return setTimeout(() => json(res, 200, {}), 3000);
   if (url.pathname === '/api/upload' && req.method === 'POST') { let n = 0; req.on('data', c => (n += c.length)); req.on('end', () => json(res, 200, { bytes: n })); return; }
   // страницы с намеренными дефектами: для vt lint, детектора оверлея dev-сервера, пустого кадра и CJK-шрифтов
+  if (url.pathname === '/review') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); return res.end(reviewPage); }
   if (url.pathname === '/bad') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); return res.end(badPage); }
   if (url.pathname === '/overlay') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); return res.end(page('<h1>App</h1><vite-error-overlay></vite-error-overlay>', "customElements.define('vite-error-overlay',class extends HTMLElement{constructor(){super();this.attachShadow({mode:'open'}).innerHTML='<div class=message>[plugin:vite] Failed to resolve import ./missing.js</div>'}})")); }
   if (url.pathname === '/blank') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); return res.end('<!doctype html><html><body style="background:#fff"></body></html>'); }

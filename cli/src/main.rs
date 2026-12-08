@@ -7,6 +7,7 @@ mod flow;
 mod img;
 mod lh;
 mod ops;
+mod platform;
 mod run;
 mod scenario;
 mod schema;
@@ -69,7 +70,7 @@ enum Cmd {
     /// Войти по профилю из vt.yaml (auth.<профиль>.login) и сохранить сессию
     Login { profile: String, #[arg(long)] json: bool },
     /// Эвристики вёрстки: переполнение, обрезка, перекрытия, одинаковые имена, контраст (exit 1 при нарушениях)
-    Lint(cap::InspectArgs),
+    Lint(cap::LintArgs),
     /// Доступность через axe-core (exit 1 при нарушениях serious+)
     A11y(cap::InspectArgs),
     /// Схема: manifest (vt/1) | flow | config; --ts — TS-типы сценария
@@ -228,8 +229,12 @@ fn doctor(json: bool) -> Result<i32> {
     let chrome = docker::chrome_dir();
     let (chrome_ok, chrome_info) = match &chrome {
         Ok((d, src)) => {
-            let ver = std::process::Command::new(d.join("chrome-headless-shell")).arg("--version").output()
-                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+            let ver = std::fs::read_to_string(d.join("VERSION")).map(|s| s.trim().to_string()).unwrap_or_else(|_| {
+                if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+                    std::process::Command::new(d.join("chrome-headless-shell")).arg("--version").output()
+                        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
+                } else { String::new() }
+            });
             (true, json!({"dir": d.display().to_string(), "source": src, "version": ver}))
         }
         Err(e) => (false, json!({"error": e.to_string()})),
@@ -262,12 +267,21 @@ fn chrome(cmd: ChromeCmd) -> Result<i32> {
     match cmd {
         ChromeCmd::Install { version } => {
             let home = docker::chrome_home();
-            if home.is_symlink() { std::fs::remove_file(&home)?; }
+            if home.is_symlink() {
+                #[cfg(unix)]
+                std::fs::remove_file(&home)?;
+                #[cfg(windows)]
+                std::fs::remove_dir(&home)?;
+            }
             std::fs::create_dir_all(&home)?;
-            let mut spec = Spec { no_chrome: true, mounts: vec![format!("{}:/out", home.display())], ..Default::default() };
+            let mut spec = Spec { no_chrome: true, mounts: vec![(home.clone(), "/out".into())], ..Default::default() };
             spec.args = vec!["env".into(), format!("VT_VER={}", version.unwrap_or_default()), "sh".into(), "-c".into(), CHROME_INSTALL.into()];
             let code = spec.run()?;
-            if code == 0 { println!("{}", home.display()); }
+            if code == 0 {
+                #[cfg(windows)]
+                if docker::chrome_pointer().exists() { std::fs::remove_file(docker::chrome_pointer())?; }
+                println!("{}", home.display());
+            }
             Ok(code)
         }
         ChromeCmd::Use { dir } => {
@@ -275,9 +289,18 @@ fn chrome(cmd: ChromeCmd) -> Result<i32> {
             if !target.join("chrome-headless-shell").exists() { bail!("{} не содержит chrome-headless-shell", target.display()); }
             let home = docker::chrome_home();
             std::fs::create_dir_all(home.parent().unwrap())?;
-            if home.is_symlink() { std::fs::remove_file(&home)?; } else if home.exists() { bail!("{} уже существует и это не симлинк", home.display()); }
-            std::os::unix::fs::symlink(&target, &home)?;
-            println!("{} -> {}", home.display(), target.display());
+            #[cfg(unix)]
+            {
+                if home.is_symlink() { std::fs::remove_file(&home)?; } else if home.exists() { bail!("{} уже существует и это не симлинк", home.display()); }
+                std::os::unix::fs::symlink(&target, &home)?;
+                println!("{} -> {}", home.display(), target.display());
+            }
+            #[cfg(windows)]
+            {
+                let pointer = docker::chrome_pointer();
+                std::fs::write(&pointer, platform::docker_path(&target))?;
+                println!("{} -> {}", pointer.display(), target.display());
+            }
             Ok(0)
         }
         ChromeCmd::Path => {
@@ -321,8 +344,8 @@ fn run() -> Result<i32> {
         Cmd::Flow(a) => flow::flow(a),
         Cmd::Guide(a) => flow::guide(a),
         Cmd::Login { profile, json } => flow::login(profile, json),
-        Cmd::Lint(a) => cap::inspect(a, "lint"),
-        Cmd::A11y(a) => cap::inspect(a, "a11y"),
+        Cmd::Lint(a) => cap::inspect(a.inspect, "lint", a.selector),
+        Cmd::A11y(a) => cap::inspect(a, "a11y", None),
         Cmd::Schema { what, ts } => schema_cmd(&what, ts),
         Cmd::Validate { file, strict, vars, json } => validate_cmd(&file, strict, &vars, json),
         Cmd::DiffRun { a, b, tol, max_diff, json } => ops::diff_run(a, b, tol, max_diff, json),

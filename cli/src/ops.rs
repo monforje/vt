@@ -17,12 +17,13 @@ fn docker_lines(args: &[&str]) -> Vec<String> {
 pub fn ps(json_out: bool) -> Result<i32> {
     let repo = docker::repo();
     let mut rows = Vec::new();
-    let fmt = "{{.Names}}\t{{.Image}}\t{{.RunningFor}}\t{{.Label \"vt.owner\"}}\t{{.Label \"vt.cwd\"}}\t{{.Label \"vt.role\"}}";
+    let scope = crate::platform::pid_scope();
+    let fmt = "{{.Names}}\t{{.Image}}\t{{.RunningFor}}\t{{.Label \"vt.owner\"}}\t{{.Label \"vt.cwd\"}}\t{{.Label \"vt.role\"}}\t{{.Label \"vt.pidns\"}}";
     for l in docker_lines(&["ps", "--format", fmt]) {
         let f: Vec<&str> = l.split('\t').collect();
-        if f.len() < 6 || !f[1].starts_with(&repo) { continue; }
+        if f.len() < 7 || !f[1].starts_with(&repo) { continue; }
         let role = if !f[5].is_empty() { f[5].to_string() } else if f[0].starts_with("vt-job") { "job".into() } else if f[0].starts_with("vt-server") { "serve".into() } else { "mcp/other".into() };
-        let alive = if f[3].is_empty() { Value::Null } else { json!(Path::new(&format!("/proc/{}", f[3])).exists()) };
+        let alive = docker::owner_alive(f[3], f[6], scope.as_deref());
         rows.push(json!({"name": f[0], "role": role, "image": f[1], "running_for": f[2], "owner_pid": f[3], "owner_alive": alive, "cwd": f[4]}));
     }
     let names: Vec<String> = rows.iter().filter_map(|r| r["name"].as_str().map(String::from)).collect();
@@ -55,7 +56,7 @@ fn dur_secs(s: &str) -> Result<u64> {
 pub fn gc(keep: usize, older: Option<String>, dry: bool, images: bool, json_out: bool) -> Result<i32> {
     let older = older.map(|o| dur_secs(&o)).transpose()?;
     let runs = Path::new(".vt/runs");
-    let latest = std::fs::read_link(".vt/latest").ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()));
+    let latest = crate::run::latest_path().and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()));
     let mut list: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(runs).map(|r| r.flatten().filter(|e| e.path().is_dir())
         .map(|e| (e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), e.path())).collect()).unwrap_or_default();
     list.sort_by(|a, b| b.0.cmp(&a.0));
@@ -95,8 +96,9 @@ fn dir_size(p: &Path) -> u64 {
 }
 
 fn run_path(s: &str) -> Result<PathBuf> {
-    let p = if s == "latest" { PathBuf::from(".vt/latest") } else if Path::new(s).is_dir() { PathBuf::from(s) } else { PathBuf::from(format!(".vt/runs/{s}")) };
-    let p = std::fs::canonicalize(&p).map_err(|_| usage(format!("прогон {s} не найден (id из .vt/runs, путь или latest)")))?;
+    let missing = || usage(format!("прогон {s} не найден (id из .vt/runs, путь или latest)"));
+    let p = if s == "latest" { crate::run::latest_path().ok_or_else(missing)? } else if Path::new(s).is_dir() { PathBuf::from(s) } else { PathBuf::from(format!(".vt/runs/{s}")) };
+    let p = std::fs::canonicalize(&p).map_err(|_| missing())?;
     Ok(p)
 }
 

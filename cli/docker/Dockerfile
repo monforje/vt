@@ -1,4 +1,5 @@
 # Playwright + Lighthouse + k6 + chrome-devtools-mcp в одном образе.
+# CLI собирает и запускает этот образ как linux/amd64 (в том числе на ARM64).
 # Chrome в образ НЕ вшит: chrome-headless-shell монтируется с хоста в /opt/chrome.
 FROM node:24-slim
 

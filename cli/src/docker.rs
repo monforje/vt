@@ -1,9 +1,9 @@
 use crate::errors::*;
-use crate::slots;
+use crate::{platform, slots};
+pub use crate::platform::home;
 use anyhow::{bail, Context, Result};
 use std::io::{IsTerminal, Read};
-use std::os::unix::fs::MetadataExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
@@ -33,27 +33,34 @@ pub fn hash() -> String {
 pub fn tag() -> String { format!("{}:{}", repo(), hash()) }
 pub fn latest() -> String { format!("{}:latest", repo()) }
 
-pub fn home() -> PathBuf {
-    PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/tmp".into()))
-}
+/// Chrome for Testing и k6 пока поставляются для Linux amd64.
+const PLATFORM: &str = "linux/amd64";
 
-/// Каталог chrome-headless-shell по умолчанию. Тот же путь зашит в `.mcp.json` плагина.
 pub fn chrome_home() -> PathBuf {
     home().join(".cache/vibe-harness/chrome-headless-shell")
 }
+
+#[cfg(windows)]
+pub fn chrome_pointer() -> PathBuf { chrome_home().with_extension("path") }
 
 fn has_bin(dir: &std::path::Path) -> bool {
     dir.join("chrome-headless-shell").exists()
 }
 
-/// Порядок: $VT_CHROME_DIR → ~/.cache/vibe-harness/chrome-headless-shell → PATH.
+/// Порядок: $VT_CHROME_DIR → указатель Windows / кэш → PATH.
 pub fn chrome_dir() -> Result<(PathBuf, &'static str)> {
-    if let Ok(v) = std::env::var("VT_CHROME_DIR") {
+    if let Some(v) = std::env::var_os("VT_CHROME_DIR") {
         let p = PathBuf::from(v);
         if has_bin(&p) {
             return Ok((p, "VT_CHROME_DIR"));
         }
         return Err(infra(format!("VT_CHROME_DIR={} не содержит chrome-headless-shell", p.display())));
+    }
+    #[cfg(windows)]
+    if chrome_pointer().is_file() {
+        let p = PathBuf::from(std::fs::read_to_string(chrome_pointer())?);
+        if has_bin(&p) { return Ok((p, "chrome use")); }
+        return Err(infra(format!("{} не содержит chrome-headless-shell: vt chrome use <dir> или vt chrome install", p.display())));
     }
     if has_bin(&chrome_home()) {
         return Ok((chrome_home(), "cache"));
@@ -69,6 +76,43 @@ pub fn chrome_dir() -> Result<(PathBuf, &'static str)> {
         }
     }
     Err(infra("chrome-headless-shell не найден: выполните `vt chrome install` (или `vt chrome use <dir>`, или задайте VT_CHROME_DIR)"))
+}
+
+/// Docker Desktop уже предоставляет DNS-имя host.docker.internal в bridge-сети.
+fn runtime_args() -> Result<Vec<String>> {
+    let mut a = vec!["--platform".into(), PLATFORM.into(), "--shm-size=1g".into()];
+    if cfg!(target_os = "linux") { a.extend(["--network".into(), "host".into()]); }
+    else { a.extend(["-e".into(), "VT_DOCKER_DESKTOP=1".into()]); }
+    if cfg!(windows) { a.extend(["-e".into(), "VT_WINDOWS_PATHS=1".into()]); }
+    if let Some(user) = platform::docker_user()? { a.extend(["--user".into(), user]); }
+    Ok(a)
+}
+
+/// --mount разделяет source и target без конфликта с двоеточием диска Windows.
+fn bind_arg(source: &Path, target: &str, readonly: bool) -> Result<String> {
+    fn field(s: &str) -> String {
+        if s.contains([',', '"', '\n', '\r']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s.into() }
+    }
+    let source = std::path::absolute(source)?;
+    Ok(format!("type=bind,{},{}{}", field(&format!("source={}", platform::docker_path(&source))),
+        field(&format!("target={target}")), if readonly { ",readonly" } else { "" }))
+}
+
+pub fn host_url(url: &str) -> String {
+    if cfg!(target_os = "linux") { url.to_string() } else { desktop_url(url) }
+}
+
+fn desktop_url(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else { return url.into() };
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") { return url.into(); }
+    let end = rest.find(['/', '?', '#', '\\']).unwrap_or(rest.len());
+    let host_start = rest[..end].rfind('@').map_or(0, |i| i + 1);
+    let host_port = &rest[host_start..end];
+    let host_end = if host_port.starts_with('[') { host_port.find(']').map_or(host_port.len(), |i| i + 1) }
+        else { host_port.find(':').unwrap_or(host_port.len()) };
+    let host = &host_port[..host_end];
+    if !host.eq_ignore_ascii_case("localhost") && host != "127.0.0.1" && host != "[::1]" { return url.into(); }
+    format!("{scheme}://{}host.docker.internal{}", &rest[..host_start], &rest[host_start + host_end..])
 }
 
 fn docker() -> Command {
@@ -129,22 +173,21 @@ pub fn exec(mut c: Command, name: Option<&str>, timeout: Duration, pipe_stdout: 
     Ok(Out { code: status.and_then(|s| s.code()), stdout, timed_out })
 }
 
-/// Контейнеры vt-job-*, чей клиент (процесс vt) умер, — убиваем. Страховка на случай SIGKILL клиента.
-/// PID-namespace процесса: сироту можно опознать по /proc/<pid> только в своём namespace
-/// (агенты в разных песочницах не видят процессы друг друга и не должны убивать чужие задания).
-pub fn pidns() -> String {
-    std::fs::read_link("/proc/self/ns/pid").map(|p| p.display().to_string().replace(['[', ']', ':'], "")).unwrap_or_default()
+pub fn owner_alive(pid: &str, scope: &str, local: Option<&str>) -> Option<bool> {
+    if scope.is_empty() || Some(scope) != local { return None; }
+    platform::process_alive(pid.parse().ok()?)
 }
 
 /// Имена контейнеров vt-job-*, чей клиент (процесс vt в нашем PID-namespace) завершился.
 pub fn orphans() -> Vec<(String, String)> {
     let Ok(o) = docker().args(["ps", "--filter", "label=vt.owner", "--format", "{{.Names}} {{.Label \"vt.owner\"}} {{.Label \"vt.pidns\"}}"]).stderr(Stdio::null()).output() else { return vec![] };
-    let me = pidns();
+    let me = platform::pid_scope();
     String::from_utf8_lossy(&o.stdout).lines().filter_map(|l| {
         let mut it = l.split_whitespace();
         let (n, p, ns) = (it.next()?, it.next()?, it.next().unwrap_or(""));
+        if !n.starts_with("vt-job-") { return None; }
         // чужой namespace (или старая версия без метки) — не наш, судить не можем: его добьёт пульс
-        (ns == me && !std::path::Path::new(&format!("/proc/{p}")).exists()).then(|| (n.to_string(), p.to_string()))
+        (owner_alive(p, ns, me.as_deref()) == Some(false)).then(|| (n.to_string(), p.to_string()))
     }).collect()
 }
 
@@ -173,7 +216,7 @@ fn build_inner() -> Result<()> {
     std::fs::write(dir.join("lib/inspect.cts"), INSPECT)?;
     std::fs::write(dir.join("lib/idle-wrap.cjs"), IDLE_WRAP)?;
     let mut c = docker();
-    c.args(["build", "--progress=plain", "-t", &tag(), "-t", &latest()]).arg(&dir);
+    c.args(["build", "--platform", PLATFORM, "--progress=plain", "-t", &tag(), "-t", &latest()]).arg(&dir);
     c.stdout(Stdio::null());
     let out = exec(c, None, Duration::from_secs(1800), false);
     let _ = std::fs::remove_dir_all(&dir);
@@ -208,7 +251,7 @@ pub fn ensure_image() -> Result<()> {
 pub struct Spec {
     pub interactive: bool,
     pub no_chrome: bool,
-    pub mounts: Vec<String>,
+    pub mounts: Vec<(PathBuf, String)>,
     /// Имена переменных окружения, пробрасываемых в контейнер (`-e NAME`: значение не попадает в argv)
     pub env: Vec<String>,
     pub args: Vec<String>,
@@ -229,26 +272,24 @@ impl Spec {
         Spec { args: args.iter().map(|s| s.to_string()).collect(), ..Default::default() }
     }
     fn docker_args(&self, tty: bool, name: &str) -> Result<Vec<String>> {
-        let meta = std::fs::metadata("/proc/self")?;
         let mut a: Vec<String> = vec!["run".into(), "--rm".into(), "--init".into(), "--name".into(), name.into(),
             "--label".into(), format!("vt.owner={}", std::process::id()),
-            "--label".into(), format!("vt.pidns={}", pidns()),
+            "--label".into(), format!("vt.pidns={}", platform::pid_scope().unwrap_or_default()),
             "--label".into(), format!("vt.cwd={}", crate::util::cwd().display())];
         if self.interactive {
             a.push("-i".into());
         } else if tty && std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
             a.push("-t".into());
         }
-        a.extend(["--network", "host", "--shm-size=1g"].map(String::from));
+        a.extend(runtime_args()?);
         a.extend(limits());
-        a.extend(["--user".into(), format!("{}:{}", meta.uid(), meta.gid())]);
-        a.extend(["-v".into(), format!("{}:/work", crate::util::cwd().display()), "-w".into(), "/work".into()]);
+        a.extend(["--mount".into(), bind_arg(&crate::util::cwd(), "/work", false)?, "-w".into(), "/work".into()]);
         if !self.no_chrome {
             let (dir, _) = chrome_dir()?;
-            a.extend(["-v".into(), format!("{}:/opt/chrome:ro", dir.display())]);
+            a.extend(["--mount".into(), bind_arg(&dir, "/opt/chrome", true)?]);
         }
-        for m in &self.mounts {
-            a.extend(["-v".into(), m.clone()]);
+        for (source, target) in &self.mounts {
+            a.extend(["--mount".into(), bind_arg(source, target, false)?]);
         }
         for n in &self.env {
             a.extend(["-e".into(), n.clone()]);
@@ -276,6 +317,7 @@ impl Spec {
         let name = format!("vt-job-{}-{:x}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0));
         let mut c = docker();
         c.args(self.docker_args(tty, &name)?);
+        if let Ok(url) = std::env::var("BASE_URL") { c.env("BASE_URL", host_url(&url)); }
         let t = self.timeout.unwrap_or_else(|| Duration::from_secs(slots::env_num("VT_RUN_TIMEOUT", 1800)));
         exec(c, Some(&name), t, pipe)
     }
@@ -297,8 +339,23 @@ pub fn server_name() -> String {
 }
 pub fn serve_port() -> u16 { slots::env_num("VT_PORT", 9333) as u16 }
 
-/// Каталог, который смонтирован в сервер по тому же пути (задания работают только внутри него).
+/// На сервере доступны только проекты внутри домашнего каталога.
 fn serve_root() -> PathBuf { home() }
+
+fn serve_mount_target(root: &Path) -> String {
+    if cfg!(windows) { "/vt-home".into() } else { platform::docker_path(root) }
+}
+
+fn serve_cwd(cwd: &Path) -> Option<String> {
+    let root = serve_root();
+    let relative = cwd.strip_prefix(&root).ok()?;
+    let mut target = serve_mount_target(&root);
+    for component in relative.iter() {
+        if !target.ends_with('/') { target.push('/'); }
+        target.push_str(&component.to_string_lossy());
+    }
+    Some(target)
+}
 
 fn serve_ps(extra: &[&str]) -> bool {
     let mut c = docker();
@@ -324,20 +381,18 @@ pub fn serve_start() -> Result<()> {
     ensure_image()?;
     let (chrome, _) = chrome_dir()?;
     serve_stop();
-    let meta = std::fs::metadata("/proc/self")?;
     let root = serve_root();
     let mem = std::env::var("VT_SERVE_MEMORY").unwrap_or_else(|_| "4g".into());
     let cpus = std::env::var("VT_CPUS").unwrap_or_else(|_| "4".into());
-    let st = docker()
-        .args(["run", "-d", "--init", "--rm", "--name", &server_name(), "--label", &format!("vt.hash={}", hash()), "--label", "vt.role=serve",
+    let st = docker().args(["run", "-d", "--init", "--rm"]).args(runtime_args()?)
+        .args(["--name", &server_name(), "--label", &format!("vt.hash={}", hash()), "--label", "vt.role=serve",
             "--label", &format!("vt.owner-cwd={}", crate::util::cwd().display()),
-            "--network", "host", "--shm-size=1g", "--memory", &mem, "--memory-swap", &mem, "--cpus", &cpus, "--pids-limit", "2048",
+            "--memory", &mem, "--memory-swap", &mem, "--cpus", &cpus, "--pids-limit", "2048",
             "-e", &format!("VT_PORT={}", serve_port()),
             "-e", &format!("VT_IDLE_MIN={}", slots::env_num("VT_IDLE_MIN", 30)),
             "-e", &format!("VT_RECYCLE_JOBS={}", slots::env_num("VT_RECYCLE_JOBS", 50)),
-            "--user", &format!("{}:{}", meta.uid(), meta.gid()),
-            "-v", &format!("{}:{}", root.display(), root.display()),
-            "-v", &format!("{}:/opt/chrome:ro", chrome.display()), &tag(),
+            "--mount", &bind_arg(&root, &serve_mount_target(&root), false)?,
+            "--mount", &bind_arg(&chrome, "/opt/chrome", true)?, &tag(),
             "node", "/usr/local/lib/vt/server.cts"])
         .stdout(Stdio::null()).status().context("не удалось запустить docker")?;
     if !st.success() { return Err(infra("не удалось запустить vt-server")); }
@@ -380,12 +435,12 @@ impl Spec {
         let _slot = slots::acquire()?;
         reap_orphans();
         let _hb = Heartbeat::start(alive);
-        if std::env::var_os("VT_NO_SERVE").is_none() && cwd.starts_with(serve_root()) {
+        if let Some(workdir) = serve_cwd(&cwd).filter(|_| std::env::var_os("VT_NO_SERVE").is_none()) {
             if serve_running() {
                 let mut c = docker();
-                c.args(["exec", "-i", "-w", &cwd.display().to_string(), "-e", &format!("VT_PORT={}", serve_port())]);
+                c.args(["exec", "-i", "-w", &workdir, "-e", &format!("VT_PORT={}", serve_port())]);
                 for n in env_names { c.args(["-e", n]); }
-                c.args([&server_name(), "node", "/usr/local/lib/vt/client.cts", spec_json, &cwd.display().to_string()]);
+                c.args([&server_name(), "node", "/usr/local/lib/vt/client.cts", spec_json, &workdir]);
                 c.args(env_names);
                 // запас над тайм-аутом задания: сервер сам прервёт задание и ответит
                 let out = exec(c, None, timeout + Duration::from_secs(20), true)?;
@@ -411,17 +466,17 @@ impl Spec {
 pub fn mcp() -> Result<i32> {
     ensure_image()?;
     let (chrome, _) = chrome_dir()?;
-    let meta = std::fs::metadata("/proc/self")?;
     let mem = std::env::var("VT_MCP_MEMORY").unwrap_or_else(|_| "2g".into());
     let cpus = std::env::var("VT_MCP_CPUS").unwrap_or_else(|_| "2".into());
     let mut c = docker();
     c.args([
-        "run", "-i", "--rm", "--init", "--network", "host", "--shm-size=1g",
+        "run", "-i", "--rm", "--init",
+    ]).args(runtime_args()?).args([
         "--memory", &mem, "--memory-swap", &mem, "--cpus", &cpus, "--pids-limit", "1024",
         "--label", "vt.role=mcp",
         "--label", &format!("vt.owner={}", std::process::id()),
-        "--user", &format!("{}:{}", meta.uid(), meta.gid()),
-        "-v", &format!("{}:/opt/chrome:ro", chrome.display()),
+        "--label", &format!("vt.pidns={}", platform::pid_scope().unwrap_or_default()),
+        "--mount", &bind_arg(&chrome, "/opt/chrome", true)?,
         "--entrypoint", "node",
         &tag(),
         "/usr/local/lib/vt/idle-wrap.cjs",
@@ -431,4 +486,34 @@ pub fn mcp() -> Result<i32> {
     ]);
     let st = c.status().context("не удалось запустить docker для MCP")?;
     Ok(st.code().unwrap_or(1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn desktop_loopback_only() {
+        assert_eq!(desktop_url("http://LocalHost:8787/a"), "http://host.docker.internal:8787/a");
+        assert_eq!(desktop_url("https://user@[::1]:123/?a=localhost"), "https://user@host.docker.internal:123/?a=localhost");
+        assert_eq!(desktop_url("http://127.0.0.1"), "http://host.docker.internal");
+        assert_eq!(desktop_url("http://localhost.example/localhost"), "http://localhost.example/localhost");
+    }
+
+    #[test]
+    fn owner_must_be_in_our_scope() {
+        let pid = std::process::id().to_string();
+        assert_eq!(owner_alive(&pid, "scope", Some("scope")), Some(true));
+        assert_eq!(owner_alive(&pid, "scope", Some("other")), None);
+        assert_eq!(owner_alive(&pid, "", None), None);
+        assert_eq!(owner_alive("invalid", "scope", Some("scope")), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_bind_and_serve_paths() {
+        assert_eq!(bind_arg(Path::new(r"C:\Users\test project"), "/work", true).unwrap(),
+            r"type=bind,source=C:\Users\test project,target=/work,readonly");
+        assert_eq!(serve_cwd(&serve_root().join(r"a\b" )).as_deref(), Some("/vt-home/a/b"));
+    }
 }

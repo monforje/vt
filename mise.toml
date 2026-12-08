@@ -24,7 +24,7 @@ depends = ["up"]
 run = "test/e2e.sh"
 
 [tasks."test:accept"]
-description = "Приёмка vt: раздел 10 docs/review-2026-11-18.md + P1–P3 на тестовом SPA (test/app)"
+description = "Приёмка vt: раздел 10 docs/reviews/review-2026-11-18_closed.md + P1–P3 на тестовом SPA (test/app)"
 depends = ["up"]
 run = "test/accept.sh"
 

@@ -10,3 +10,6 @@ defaults:
   themes: [light, dark]
   theme: { storage: { key: 'app:theme' } }
 naming: '{name}/{viewport}-{theme}.png'
+lint:
+  ignore:
+    - {selector: '#decorations', rule: contrast}

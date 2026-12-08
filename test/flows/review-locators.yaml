@@ -1,0 +1,15 @@
+steps:
+  - goto: /review
+  - click: 'text=С НДС 22 %'
+    soft: true
+  - wait_for: 'text=С НДС 22 %'
+    soft: true
+  - click: '#blocked'
+    timeout: 800
+    soft: true
+  - wait_for: {selector: 'text=С НДС 22 %', nth: 0}
+  - click: {selector: 'text=С НДС 22 %', nth: 1}
+  - expect_text: {selector: '#clicked', text: vat-second}
+  - lint: {selector: main, rules: [contrast]}
+  - wait_for: '#missing-control'
+    timeout: 300

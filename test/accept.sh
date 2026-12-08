@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Приёмка vt (раздел 10 docs/review-2026-11-18.md + P1–P3) на тестовом SPA (test/app, http://localhost:8788).
+# Приёмка vt (раздел 10 docs/reviews/review-2026-11-18_closed.md + P1–P3) на тестовом SPA (test/app, http://localhost:8788).
 # Запуск: mise run test:accept. Тяжёлое — строго по одному; параллельны только проверки семафора.
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -138,5 +138,21 @@ echo outside > ../outside.txt; r=$($VT flow upload-outside.yaml --auth app --jso
 sed "s#__OUT__#$WORK/g.html#" guide-out.yaml > guide-out.real.yaml; r=$($VT flow guide-out.real.yaml --json 2>/dev/null); t "guide.out вне проекта: собирается в прогоне и копируется" bash -c "[ -s '$WORK/g.html' ] && jq -e '.exit==\"ok\"' <<<'$r' >/dev/null"
 expire; r=$($VT flow self-login.yaml --auth app --json 2>/dev/null); t "allow_stale: сценарий вошёл сам — без повторного входа и повтора шагов" j '.exit=="ok" and (.warnings|map(startswith("auth_relogin"))|any|not) and (.steps|length)==5' "$r"
 $VT shot /login --run-name dl-a --json >/dev/null 2>&1; r=$($VT diff-run latest dl-a --json 2>/dev/null); t "diff-run latest сравнивает прошлый прогон, а не себя" j '.frames_compared==1 and .exit=="ok"' "$r"
+
+echo "Диагностика локаторов, скоуп lint и внутренний скролл (ревью 2026-12-07)"
+r=$($VT flow review-locators.yaml --strict --json 2>/dev/null)
+t "click и wait_for сообщают о двух совпадениях и предлагают nth" j '([.soft_failures[0:2][].message|contains("matched 2 elements") and contains("nth")]|length==2 and all)' "$r"
+t "click сохраняет название элемента, перехватившего pointer events" j '.soft_failures[2].message|contains("id=\"blocker\"") and contains("intercepts pointer events")' "$r"
+t "nth с нулевой индексацией и text= с NBSP/NNBSP" j '.steps[4:8]|length==4 and all(.ok)' "$r"
+t "visible_on_page сначала показывает диалог, затем main, даже после 35 кнопок навигации" j '.failed.visible_on_page|((.[0]|contains("Действие диалога")) and (.[1]|contains("С НДС 22 %")))' "$r"
+t "скоуп и исключения действуют и внутри flow" j '[.lint[].selector] == ["#real-contrast"]' "$r"
+r=$($VT lint /review --selector '#review-main' --no-shot --json 2>/dev/null)
+t "lint области проверяет корневой контейнер и реальный контраст, игнорируя прочерки и навигацию" j '.exit=="check_failed" and any(.lint[]; .rule=="element-h-scroll" and .selector=="#review-main") and ([.lint[]|select(.rule=="contrast")|.selector]==["#real-contrast"])' "$r"
+r=$($VT lint /review --no-shot --rules contrast --json 2>/dev/null)
+t "без --selector lint включает навигацию" j 'any(.lint[]; .selector=="#nav-noise")' "$r"
+r=$($VT lint /review --selector '#missing-scope' --no-shot --json 2>/dev/null)
+t "несуществующая область не выдаётся за чистый lint" j '.exit=="check_failed" and .lint[0].rule=="lint_error" and (.lint[0].text|contains("#missing-scope"))' "$r"
+r=$($VT snap /review --selector main --json 2>/dev/null)
+t "snap подсказывает размеры внутреннего скролла" j 'any(.scrollable[]; .selector=="#review-main" and .scroll_height>.height)' "$r"
 
 echo; echo "итого: ✓ $pass  ✗ $failn"; [ $failn = 0 ]

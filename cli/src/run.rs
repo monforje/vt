@@ -4,6 +4,7 @@ use crate::errors::*;
 use crate::util::*;
 use anyhow::Result;
 use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 pub struct Run {
@@ -36,6 +37,34 @@ fn stamp() -> String {
     format!("{y:04}{m:02}{day:02}-{:02}{:02}{:02}", t / 3600, t % 3600 / 60, t % 60)
 }
 
+pub fn latest_path() -> Option<PathBuf> { read_latest(Path::new(".vt/latest")) }
+
+fn read_latest(pointer: &Path) -> Option<PathBuf> {
+    #[cfg(unix)]
+    let target = std::fs::read_link(pointer).ok()?;
+    #[cfg(windows)]
+    let target = {
+        let id = std::fs::read_to_string(pointer).ok()?;
+        let mut parts = Path::new(&id).components();
+        if !matches!(parts.next(), Some(std::path::Component::Normal(_))) || parts.next().is_some() { return None; }
+        Path::new("runs").join(id)
+    };
+    Some(pointer.parent()?.join(target))
+}
+
+fn update_latest(pointer: &Path, tmp: &Path, id: &str) -> std::io::Result<()> {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(format!("runs/{id}"), tmp)?;
+    #[cfg(windows)]
+    {
+        use std::io::Write;
+        std::fs::OpenOptions::new().write(true).create_new(true).open(tmp)?.write_all(id.as_bytes())?;
+    }
+    let res = std::fs::rename(tmp, pointer);
+    if res.is_err() { let _ = std::fs::remove_file(tmp); }
+    res
+}
+
 impl Run {
     pub fn new(cmd: &str, name: Option<&str>) -> Result<Run> {
         ensure_vt()?;
@@ -44,14 +73,12 @@ impl Run {
             Some(n) => n.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' { c } else { '-' }).collect(),
             None => format!("{}-{cmd}-{rnd:04x}", stamp()),
         };
+        if matches!(id.as_str(), "" | "." | "..") { return Err(usage("некорректное имя прогона")); }
         let dir = format!(".vt/runs/{id}");
         std::fs::create_dir_all(&dir).map_err(|e| infra(format!("не могу создать {dir}: {e}")))?;
-        // latest: атомарная подмена симлинка (best effort — параллельные прогоны могут гоняться)
-        let tmp = format!(".vt/.latest-{rnd:04x}");
-        let _ = std::fs::remove_file(&tmp);
-        if std::os::unix::fs::symlink(format!("runs/{id}"), &tmp).is_ok() {
-            let _ = std::fs::rename(&tmp, ".vt/latest");
-        }
+        // Best effort: атомарная подмена ссылки (Unix) или текстового указателя (Windows).
+        let tmp = format!(".vt/.latest-{}-{}", std::process::id(), ts());
+        let _ = update_latest(Path::new(".vt/latest"), Path::new(&tmp), &id);
         prune(&id);
         Ok(Run { id, dir, cmd: cmd.into(), start: Instant::now(), mode: std::cell::RefCell::new(String::new()) })
     }
@@ -127,6 +154,19 @@ mod tests {
         assert_eq!(civil(0), (1970, 1, 1));
         assert_eq!(civil(20_775), (2026, 11, 18));
         assert_eq!(civil(19_782), (2024, 2, 29));
+    }
+
+    #[test]
+    fn latest_pointer_can_be_replaced() {
+        let root = std::env::temp_dir().join(format!("vt-test-latest-{}-{}", std::process::id(), ts()));
+        std::fs::create_dir(&root).unwrap();
+        let pointer = root.join("latest");
+        let tmp = root.join("tmp");
+        update_latest(&pointer, &tmp, "first").unwrap();
+        update_latest(&pointer, &tmp, "second").unwrap();
+        assert_eq!(read_latest(&pointer), Some(root.join("runs/second")));
+        std::fs::remove_file(pointer).unwrap();
+        std::fs::remove_dir(root).unwrap();
     }
 
     #[test]

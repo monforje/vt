@@ -214,9 +214,18 @@ pub struct CheckArgs {
 }
 
 #[derive(Args)]
+pub struct LintArgs {
+    /// CSS-селектор области проверки (контейнер и его потомки)
+    #[arg(long)]
+    pub selector: Option<String>,
+    #[command(flatten)]
+    pub inspect: InspectArgs,
+}
+
+#[derive(Args)]
 pub struct InspectArgs {
     pub url: String,
-    /// lint: только эти правила через запятую (page-h-scroll,offscreen,covered,overlap,truncated-no-title,word-break-mid,contrast,duplicate-name,status-in-name)
+    /// lint: только эти правила через запятую (page-h-scroll,element-h-scroll,offscreen,covered,overlap,truncated-no-title,word-break-mid,contrast,duplicate-name,status-in-name)
     #[arg(long)]
     pub rules: Option<String>,
     /// lint: максимум нарушений
@@ -290,6 +299,11 @@ pub fn ctx_fields(c: &Common, spec: &mut Value) -> Result<()> {
     let cfg = config::get();
     let d = cfg.defaults();
     let o = spec.as_object_mut().unwrap();
+    if let Some(lint) = cfg.v.get("lint") {
+        let errors = crate::schema::check(crate::schema::CONFIG, &json!({"lint": lint}));
+        if !errors.is_empty() { return Err(usage(format!("vt.yaml: {}", errors.join("; ")))); }
+        if let Some(ignore) = lint.get("ignore") { o.insert("lint_ignore".into(), ignore.clone()); }
+    }
     if let Some(t) = theme_of(c) {
         if !["light", "dark"].contains(&t.as_str()) && d["theme"]["storage"]["values"].get(&t).is_none() && d["theme"]["attr"]["values"].get(&t).is_none() {
             eprintln!("vt: тема '{t}' не light/dark и не описана в vt.yaml defaults.theme.*.values — передаю как есть");
@@ -725,6 +739,10 @@ pub fn snap(a: SnapArgs) -> Result<i32> {
         println!("# {} (status {}, {} символов{})", v["title"].as_str().unwrap_or(""), v["status"],
             v["chars"], if v["truncated"].as_bool() == Some(true) { ", ОБРЕЗАНО" } else { "" });
         println!("{}", v["text"].as_str().unwrap_or(""));
+        if let Some(scrollable) = v["scrollable"].as_array().filter(|a| !a.is_empty()) {
+            let hints: Vec<String> = scrollable.iter().map(|s| format!("{} ({}/{}, scrollTop={})", s["selector"].as_str().unwrap_or(""), s["height"], s["scroll_height"], s["top"])).collect();
+            eprintln!("vt: внутренний скролл: {}. Виртуализированный список может показывать только текущий срез.", hints.join("; "));
+        }
         if let Some(m) = v["failed"]["message"].as_str() { println!("ОШИБКА: {m}"); }
         if !warnings.is_empty() { eprintln!("vt: warnings: {}", warnings.join("; ")); }
         Ok(run.finish_quiet(v, code))
@@ -791,7 +809,7 @@ pub fn check(a: CheckArgs) -> Result<i32> {
 }
 
 /// vt lint / vt a11y: нарушения + кадр с рамками вокруг них. exit 1, если нарушения есть.
-pub fn inspect(a: InspectArgs, what: &str) -> Result<i32> {
+pub fn inspect(a: InspectArgs, what: &str, selector: Option<String>) -> Result<i32> {
     let json = a.common.json;
     with_run(what, a.common.run_name.as_deref(), json, |run| {
         let (w, h) = parse_wh(&viewport_of(&a.common))?;
@@ -800,7 +818,7 @@ pub fn inspect(a: InspectArgs, what: &str) -> Result<i32> {
         let out = run.p(&format!("shots/{what}.png"));
         let mut extra = json!({"full": a.full});
         if !a.no_shot { extra["out"] = json!(out); }
-        if what == "lint" { extra["lint"] = json!({"rules": a.rules.as_ref().map(|r| config::list_of(&json!(r))).unwrap_or_default(), "max": a.max}); }
+        if what == "lint" { extra["lint"] = json!({"rules": a.rules.as_ref().map(|r| config::list_of(&json!(r))).unwrap_or_default(), "max": a.max, "selector": selector}); }
         else { extra["a11y"] = json!({"impact": a.impact, "tags": a.tags.as_ref().map(|t| config::list_of(&json!(t)))}); }
         let mut spec = single_spec(&a.common, "inspect", &url, w, h, extra)?;
         attach_auth(&mut spec, &a.common, &auth);

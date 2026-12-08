@@ -26,10 +26,10 @@ pub const STEPS: &[StepDef] = &[
     step!("check", "s", [("selector", "s")], "Отметить чекбокс"),
     step!("uncheck", "s", [("selector", "s")], "Снять чекбокс"),
     step!("hover", "s", [("selector", "s")], "Навести курсор"),
-    step!("click", "s", [("selector", "s")], "Клик"),
+    step!("click", "s", [("selector", "s"), ("nth", "i")], "Клик"),
     step!("dblclick", "s", [("selector", "s")], "Двойной клик"),
     step!("wait", "n", [("ms", "n")], "Пауза, мс"),
-    step!("wait_for", "s", [("selector", "s"), ("url", "s"), ("state", "s"), ("timeout", "n")], "Ждать элемент или URL"),
+    step!("wait_for", "s", [("selector", "s"), ("nth", "i"), ("url", "s"), ("state", "s"), ("timeout", "n")], "Ждать элемент или URL"),
     step!("wait_http", "s", [("url", "s"), ("timeout", "n")], "Ждать, пока URL ответит 2xx/3xx"),
     step!("wait_for_stable", "s", [("selector", "s"), ("ms", "n"), ("timeout", "n")], "Ждать, пока рамка элемента перестанет меняться"),
     step!("scroll_into_view", "s", [("selector", "s")], "Прокрутить к элементу"),
@@ -54,7 +54,7 @@ pub const STEPS: &[StepDef] = &[
     step!("save_auth", "", [], "Сохранить сессию в файл --auth"),
     step!("snap", "s", [("selector", "s"), ("interactive", "b"), ("dom", "b"), ("depth", "n"), ("max_chars", "n"), ("out", "s")], "Текстовый снимок"),
     step!("shot", "s", [("out", "s"), ("selector", "s"), ("full", "b"), ("wait", "n"), ("highlight", "a"), ("crop_around", "s"), ("pad", "n"), ("title", "s"), ("caption", "s"), ("ready", "o")], "Скриншот"),
-    step!("lint", "", [("rules", "a"), ("max", "n"), ("fail", "b")], "Эвристики вёрстки"),
+    step!("lint", "", [("rules", "a"), ("max", "n"), ("fail", "b"), ("selector", "s")], "Эвристики вёрстки"),
     step!("a11y", "", [("impact", "s"), ("tags", "a"), ("fail", "b")], "Доступность (axe-core)"),
     step!("matrix", "", [("viewports", "a"), ("themes", "a"), ("steps", "a")], "Шаги в каждой комбинации viewport × theme"),
     // раскрываются до запуска
@@ -242,6 +242,11 @@ pub fn lint(spec: &Value, plugins: &[String]) -> (Vec<String>, Vec<String>) {
             match v {
                 Value::Object(args) => {
                     for k in args.keys() { if !d.args.iter().any(|(a, _)| a == k) { warns.push(format!("unknown_key: {k} (шаг {at} {act}; есть: {})", d.args.iter().map(|a| a.0).collect::<Vec<_>>().join(" "))); } }
+                    if let Some(n) = args.get("nth").filter(|_| ["click", "wait_for"].contains(&act.as_str())) {
+                        let deferred = n.as_str().is_some_and(|s| s.contains("{{") || s.contains("${"));
+                        if !deferred && !n.as_u64().is_some_and(|n| n <= 9_007_199_254_740_991) { errs.push(format!("шаг {at} {act}: nth должен быть целым числом ≥ 0")); }
+                        if *act == "wait_for" && args.contains_key("url") { errs.push(format!("шаг {at} wait_for: nth применим только с selector, не с url")); }
+                    }
                     if *act == "matrix" { if let Some(s) = v["steps"].as_array() { walk(s, &format!("{at}."), plugins, errs, warns); } }
                 }
                 Value::Null if d.short.is_empty() && !d.args.is_empty() && !["expect_no_console_errors", "expect_no_http_errors", "lint", "a11y"].contains(&d.name) => errs.push(format!("шаг {at} {act}: нужны аргументы ({})", d.args.iter().map(|a| a.0).collect::<Vec<_>>().join(" "))),
@@ -268,10 +273,10 @@ fn lev(a: &str, b: &str) -> usize {
 }
 
 fn jtype(t: &str) -> Value {
-    match t { "s" => json!({"type": "string"}), "n" => json!({"type": "number"}), "b" => json!({"type": "boolean"}), "a" => json!({"type": "array"}), "o" => json!({"type": "object"}), _ => json!({}) }
+    match t { "s" => json!({"type": "string"}), "i" => json!({"type": "integer", "minimum": 0}), "n" => json!({"type": "number"}), "b" => json!({"type": "boolean"}), "a" => json!({"type": "array"}), "o" => json!({"type": "object"}), _ => json!({}) }
 }
 fn tstype(t: &str) -> &'static str {
-    match t { "s" => "string", "n" => "number", "b" => "boolean", "a" => "unknown[]", "o" => "Record<string, unknown>", _ => "unknown" }
+    match t { "s" => "string", "n" | "i" => "number", "b" => "boolean", "a" => "unknown[]", "o" => "Record<string, unknown>", _ => "unknown" }
 }
 
 /// JSON-схема сценария, сгенерированная из таблицы шагов. Открытая: неизвестные ключи допустимы (их ловит lint/--strict).

@@ -12,6 +12,7 @@ pub fn run(mut args: Vec<String>) -> Result<i32> {
     if !args.iter().any(|a| a.starts_with("--chrome-flags")) {
         args.push("--chrome-flags=--headless --no-sandbox".into());
     }
+    if let Some(url) = args.first_mut() { *url = crate::docker::host_url(url); }
     if raw {
         let mut full = vec!["lighthouse".to_string()];
         full.extend(args);

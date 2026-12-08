@@ -1,0 +1,83 @@
+name: Build CLI
+
+on:
+  workflow_call:
+    inputs:
+      package:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            runner: ubuntu-latest
+          - target: aarch64-unknown-linux-musl
+            runner: ubuntu-24.04-arm
+          - target: x86_64-apple-darwin
+            runner: macos-15-intel
+          - target: aarch64-apple-darwin
+            runner: macos-15
+          - target: x86_64-pc-windows-msvc
+            runner: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install musl-tools
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: cli
+          key: ${{ matrix.target }}
+
+      - name: Run unit tests
+        run: cargo test --locked --release --target ${{ matrix.target }} --manifest-path cli/Cargo.toml
+
+      - name: Build binary
+        run: cargo build --locked --release --target ${{ matrix.target }} --manifest-path cli/Cargo.toml
+
+      - name: Package release assets
+        if: inputs.package
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          RUNNER_PLATFORM: ${{ runner.os }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          VERSION="${GITHUB_REF_NAME#v}"
+          if [ "$GITHUB_REF_TYPE" != tag ]; then
+            VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' cli/Cargo.toml | head -n1)"
+          fi
+          BIN_DIR="cli/target/$TARGET/release"
+          if [ "$RUNNER_PLATFORM" = Windows ]; then
+            ARCHIVE="vt-$VERSION-$TARGET.zip"
+            export VT_EXE="$BIN_DIR/vt.exe" VT_ARCHIVE="dist/$ARCHIVE"
+            pwsh -NoProfile -Command "Compress-Archive -LiteralPath \$env:VT_EXE -DestinationPath \$env:VT_ARCHIVE"
+          else
+            tar -C "$BIN_DIR" -czf "dist/vt-$VERSION-$TARGET.tar.gz" vt
+          fi
+          if [ "$TARGET" = x86_64-unknown-linux-musl ]; then
+            ./cli/package-deb.sh "$BIN_DIR/vt" "$VERSION" "dist/vt_${VERSION}_amd64.deb"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        if: inputs.package
+        with:
+          name: vt-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error

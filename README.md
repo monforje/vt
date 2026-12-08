@@ -2,7 +2,7 @@
 
 # `vt` — The Best Plugin for Agent Visual Testing
 
-**One static binary + Docker. Zero host browser mess. Built for every AI coding agent.**
+**One CLI binary + Docker. Zero host browser mess. Built for every AI coding agent.**
 
 [![Release](https://img.shields.io/github/v/release/monforje/vt?style=for-the-badge&logo=github&color=black)](https://github.com/monforje/vt/releases)
 [![CI](https://img.shields.io/github/actions/workflow/status/monforje/vt/ci.yml?style=for-the-badge&logo=githubactions&label=CI)](https://github.com/monforje/vt/actions/workflows/ci.yml)
@@ -11,7 +11,7 @@
 [![MCP](https://img.shields.io/badge/MCP-Optional%20DevTools-6e56cf?style=for-the-badge)](.mcp.json)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow?style=for-the-badge)](LICENSE)
 
-[Quick Start](#-quick-start) · [Supported Agents](#-works-with-every-ai-agent) · [Platforms](#-platforms) · [Test Matrix](#-what-you-can-test) · [Architecture](#-how-it-works) · [Roadmap](docs/next-updates/cross-platform.md)
+[Quick Start](#-quick-start) · [Supported Agents](#-works-with-every-ai-agent) · [Platforms](#-platforms) · [Test Matrix](#-what-you-can-test) · [Architecture](#-how-it-works) · [Docker Desktop smoke test](docs/next-updates/cross-platform_closed.md)
 
 </div>
 
@@ -20,7 +20,7 @@
 ## Why `vt`?
 
 AI agents are blind to UI regressions unless you give them fast, token-efficient eyes.
-`vt` gives **any** AI agent a complete browser testing lab inside a single static CLI + Docker container:
+`vt` gives **any** AI agent a complete browser testing lab inside a single CLI + Docker container:
 
 - **CLI-first, not MCP-bloated** — all core workflows (`snap`, `lint`, `a11y`, `shot`, `grid`, `check`, `flow`, `guide`, `lh`, `k6`, `pw`) run as fast CLI commands without loading dozens of MCP tool schemas into context.
 - **Zero host dependencies** — no Node, Python, Playwright, or system Chrome pollution. Just `vt` + Docker.
@@ -39,9 +39,9 @@ AI agents are blind to UI regressions unless you give them fast, token-efficient
 | ![Linux](https://img.shields.io/badge/Linux%20x86__64-Supported-2ea44f?style=flat-square&logo=linux&logoColor=white) | **Ready** | Static `musl` `.tar.gz` | Works on any Linux distro with Docker |
 | ![Debian](https://img.shields.io/badge/Debian%20%2F%20Ubuntu-Supported-A81D33?style=flat-square&logo=debian&logoColor=white) | **Ready** | `.deb` (`amd64`) | `sudo apt install ./vt_*_amd64.deb` |
 | ![NixOS](https://img.shields.io/badge/NixOS%20%2F%20Nix-Supported-5277C3?style=flat-square&logo=nixos&logoColor=white) | **Ready** | `flake.nix` | `nix run github:monforje/vt` |
-| ![macOS](https://img.shields.io/badge/macOS%20(Darwin)-Roadmap-lightgrey?style=flat-square&logo=apple&logoColor=white) | **Planned** | — | See [cross-platform roadmap](docs/next-updates/cross-platform.md) |
-| ![Windows](https://img.shields.io/badge/Windows-Roadmap-lightgrey?style=flat-square&logo=windows&logoColor=white) | **Planned** | — | See [cross-platform roadmap](docs/next-updates/cross-platform.md) |
-| ![ARM64](https://img.shields.io/badge/ARM64%20(aarch64)-Roadmap-lightgrey?style=flat-square&logo=arm&logoColor=white) | **Planned** | — | See [cross-platform roadmap](docs/next-updates/cross-platform.md) |
+| macOS Intel / Apple Silicon | **Preview** | Native `.tar.gz` | Docker Desktop in Linux container mode; Apple Silicon runs the `linux/amd64` image under emulation |
+| Windows x64 | **Preview** | Native `.zip` with `vt.exe` | Docker Desktop with Linux containers; no Developer Mode required |
+| Linux ARM64 | **Preview** | Static `musl` `.tar.gz` | Docker must be able to run `linux/amd64` images (QEMU/binfmt) |
 
 ---
 
@@ -93,6 +93,8 @@ nix profile install github:monforje/vt
 tar -xzf vt-0.2.0-x86_64-unknown-linux-musl.tar.gz && sudo install -m 755 vt /usr/local/bin/vt
 ```
 
+For Linux ARM64 and macOS, pick the matching `.tar.gz` from [Releases](https://github.com/monforje/vt/releases) and put `vt` on `PATH`. On Windows, extract `vt.exe` from the `x86_64-pc-windows-msvc.zip` release asset and add that directory to `PATH`.
+
 ### 2. Initialize Browser & Agent Skills
 
 ```bash
@@ -101,7 +103,7 @@ vt doctor           # Verifies Docker, image, and Chrome
 vt setup            # Installs SKILL.md for detected agents (or: vt setup --agent all)
 ```
 
-> The Docker image (`vibe-harness/vt`) builds automatically on first run.
+> The Docker image (`vibe-harness/vt`) builds automatically on first run. On macOS and Windows, `vt` uses Docker Desktop's bridge network: direct HTTP(S) capture URLs and `BASE_URL` with `localhost`, `127.0.0.1`, or `[::1]` map to `host.docker.internal`. Use `host.docker.internal` explicitly in MCP, URLs hardcoded in Playwright/k6 scripts, or application redirects. On Linux, `vt` keeps host networking.
 
 ---
 
@@ -121,7 +123,7 @@ flowchart LR
 | Layer | Command | What It Checks / Produces |
 |---|---|---|
 | **Text & A11y Tree** | `vt snap URL [--interactive] [--dom]` | Compact accessibility tree or DOM selectors (~100–500 tokens) |
-| **Layout Linting** | `vt lint URL [--rules contrast,overlap]` | Overflow, clipping, overlaps, duplicate names, contrast (`exit 1` on fail) |
+| **Layout Linting** | `vt lint URL [--selector CSS] [--rules contrast,overlap]` | Overflow, clipping, overlaps, duplicate names, contrast (`exit 1` on fail) |
 | **WCAG Accessibility** | `vt a11y URL [--impact serious\|critical]` | Automated `axe-core` audit (`wcag2aa` etc.) |
 | **Screenshots & Matrix** | `vt shot URL --matrix` / `vt grid URL` | Full-page, element crops, or `viewports × themes` matrix in one auth pass |
 | **Visual Regression** | `vt check URL --name home` | Pixel diff against baselines + region bounding boxes |
@@ -148,7 +150,7 @@ flowchart TB
     Agent -->|"CLI commands or stdio MCP"| CLI
     CLI -->|"Mounts /opt/chrome:ro + /work"| Docker
     Cache -->|"Mounted read-only"| Docker
-    Docker -->|"--network host"| App
+    Docker -->|"host network / Docker Desktop bridge"| App
 ```
 
 ### Powered by Battle-Tested Engines (Inside Docker)

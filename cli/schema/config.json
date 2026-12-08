@@ -35,6 +35,21 @@
         "fail_on": { "type": "string" }
       }
     },
+    "lint": {
+      "type": "object",
+      "properties": {
+        "ignore": {
+          "type": "array",
+          "description": "Исключения для CSS-областей, при необходимости только для указанного правила",
+          "items": {
+            "type": "object",
+            "required": ["selector"],
+            "additionalProperties": false,
+            "properties": { "selector": { "type": "string" }, "rule": { "type": "string" } }
+          }
+        }
+      }
+    },
     "naming": { "type": "string", "description": "Шаблон имени кадра матрицы: {name} {viewport} {theme} {i}" },
     "limits": { "type": "object", "properties": { "slots": { "type": "integer" }, "memory": { "type": "string" }, "cpus": { "type": ["number", "string"] }, "job_timeout": { "type": ["integer", "string"] }, "slot_timeout": { "type": ["integer", "string"] } } },
     "plugins": { "type": ["array", "string"] }

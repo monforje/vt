@@ -541,9 +541,11 @@ dependencies = [
  "clap",
  "ctrlc",
  "image",
+ "libc",
  "serde",
  "serde_json",
  "serde_yaml",
+ "windows-sys",
 ]
 
 [[package]]

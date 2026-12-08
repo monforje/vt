@@ -22,7 +22,7 @@ description: Визуальная проверка и тестирование �
 ## Выбор инструмента
 
 - «Снять, как выглядит» / «инструкция со скринами» / «пройти сценарий» → `vt shot` (одна страница), `vt flow` / `vt guide` (несколько шагов). Не пиши свой Playwright-скрипт и не запускай Playwright мимо vt.
-- «Что не так с вёрсткой» → `vt lint URL` (переполнение, обрезка, перекрытия, контраст, одинаковые имена); «доступность» → `vt a11y URL`.
+- «Что не так с вёрсткой» → `vt lint URL --selector main` для области изменений или `vt lint URL` для всей страницы (переполнение, обрезка, перекрытия, контраст, одинаковые имена); «доступность» → `vt a11y URL`.
 - «Почему пусто/не грузится» → смотри `warnings`, `diagnostics.http_errors`, `network.jsonl`.
 - MCP chrome-devtools — только для живой отладки по шагам и трейсов производительности.
 
@@ -53,12 +53,18 @@ defaults:
   theme: { storage: { key: 'app:theme' } }   # как приложение хранит тему: storage / attr {name} / class; values для маппинга
   ready: { not: '[aria-busy="true"]' }       # когда страница готова (или selector)
   fail_on: http,console                      # что считать ошибкой по умолчанию
+lint:
+  ignore:
+    - { selector: '[data-decorative-dash]', rule: contrast }
+    - { selector: '.sidebar.is-collapsed' }  # все правила для контейнера и потомков
 naming: '{name}/{viewport}-{theme}.png'      # имена кадров матрицы
 limits: { slots: 2, memory: 3g, job_timeout: 180s }
 plugins: [.vt/plugins]                       # шаги-плагины
 ```
 
 **Вход:** `vt login app` — войти по профилю и сохранить `.vt/auth/app.json`. Дальше `--auth app` у любой команды. Если сессия протухла (по `check`, по редиректу на `/login`), vt **сам входит заново** по профилю и повторяет задание (`warnings: auth_relogin…`); если профиля или переменных нет — `exit 3` и `auth_stale` за ~1 с. Демо-учётки ищи в проекте (AGENTS.md, CLAUDE.md, README, seed, `.env.example`), пароль — в переменную окружения.
+
+**UI-gate перед коммитом:** если в проекте есть веб-интерфейс, добавь в его корневой `vt.yaml` адрес стенда и нужный профиль входа. Зафиксируй в `AGENTS.md` конкретные команды проекта: после unit-тестов запустить `vt flow .vt/ui-smoke.yaml --strict` (ключевое взаимодействие, например закрытие диалога через `Escape`) и `vt lint /изменённый-маршрут --selector main --no-shot` (при необходимости с `--auth app`). Устраняй нарушения в изменённой области; добавляй точечные исключения только для известного шума.
 
 ## Команды
 
@@ -68,7 +74,7 @@ plugins: [.vt/plugins]                       # шаги-плагины
 | Матрица за один вход | `vt shot URL --auth app --matrix` (из vt.yaml) или `--viewports 375x667,1440x900 --themes light,dark` → кадры в `runs/<id>/shots/` по `naming` |
 | Сетка одной картинкой | `vt grid URL [URL…] [--viewports …] [--themes light,dark]` |
 | Текстовый снимок | `vt snap URL [--interactive] [--selector S] [--dom]` |
-| Вёрстка | `vt lint URL [--rules contrast,overlap] [--no-shot]` — exit 1 при нарушениях |
+| Вёрстка | `vt lint URL [--selector CSS] [--rules contrast,overlap] [--no-shot]` — exit 1 при нарушениях |
 | Доступность | `vt a11y URL [--impact serious\|critical] [--tags wcag2aa]` (axe-core) |
 | Эталон + сравнение | `vt check URL --name home [--baseline-dir test/baselines] [--update]` |
 | Два прогона | `vt diff-run <id\|путь\|latest> <id>` — кадры по имени, новые запросы/ошибки консоли |
@@ -116,7 +122,13 @@ steps:
 Шаги: навигация и ввод — `goto fill type press select check uncheck hover click dblclick upload scroll_into_view`; ожидания — `wait wait_for wait_http wait_for_stable`; проверки — `expect_text expect_visible expect_hidden expect_value expect_focused expect_url expect_request expect_no_console_errors expect_no_http_errors`; контекст — `set_storage set_viewport set_theme route unroute offline save_auth`; съёмка — `shot snap lint a11y`; структура — `include each repeat matrix`; аварийный выход — `eval` (JS в странице, `as:` → `{{имя}}`) и `script` (JS с `page`, `ctx`). Мета-ключи шага: `soft`, `on_error: continue`, `timeout`, `name`, `note`, `destructive`. На верхнем уровне: `base_url vars viewport timeout job_timeout on_error allow_stale routes`.
 **Переменные:** `{{name}}` — из `vars`, `--var`, `each`/`repeat`, `eval as`; `${ENV}` — секреты из окружения (не попадают в YAML, argv, вывод; не заданная — ошибка до запуска).
 **Плагины шагов:** `.vt/plugins/<шаг>.js` → `module.exports = async ({page, ctx, args, vars, warn}) => значение` — становится шагом `<шаг>:`.
-**При сбое:** `failed.step/kind/message`, `failed.screenshot` (`error.png`), `failed.dom` (`error.dom.txt`), `failed.visible_on_page` (кнопки/ссылки/поля — подбирай селектор по ним); элемента нет в DOM — отказ за 5 с, а не 15. `steps[]` — время, URL после шага, новые HTTP-ошибки и ошибки консоли каждого шага. `--trace` → `trace.zip` (открыть на trace.playwright.dev), `--video` → видео только при сбое.
+**Локаторы:** `click` и `wait_for` по селектору требуют одного совпадения. Если одинаковые элементы ожидаемы, используй `{ selector: 'text=С НДС 22 %', nth: 0 }` — индекс с нуля. Обычный `text=…` ищет подстроку без учёта регистра и нормализует пробелы, включая NBSP и узкий NBSP. Регулярные выражения `text=/…/` сохраняют свои правила — при необходимости используй `\s+`.
+
+**Проверка области:** `vt lint URL --selector main` или шаг `lint: { selector: main, fail: true }` проверяют контейнер и потомков. Правило всего документа `page-h-scroll` при этом не применяется; перекрытие элемента внутри области внешним оверлеем по-прежнему обнаруживается. `lint.ignore` в `vt.yaml` действует и для шагов сценария, `rule` можно опустить для исключения по всем правилам.
+
+**Внутренний скролл:** `vt snap --json` и снимки в `vt flow` возвращают `scrollable` с размерами и позицией прокрутки обнаруженных контейнеров; виртуализированный список может содержать в DOM только текущий срез.
+
+**При сбое:** `failed.step/kind/message`, `failed.screenshot` (`error.png`), `failed.dom` (`error.dom.txt`), `failed.visible_on_page` (сначала открытый диалог и `main`, затем остальная страница). `click` и `wait_for` сообщают о неоднозначности (`matched N elements`), а при блокировке сохраняют последнюю причину из журнала Playwright. `click` без элемента в DOM отказывает за 5 с или раньше, если у шага короче таймаут. `steps[]` — время, URL после шага, новые HTTP-ошибки и ошибки консоли каждого шага. `--trace` → `trace.zip` (открыть на trace.playwright.dev), `--video` → видео только при сбое.
 
 ## Коды выхода и вывод
 
