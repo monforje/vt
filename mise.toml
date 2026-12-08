@@ -29,7 +29,7 @@ depends = ["up"]
 run = "test/accept.sh"
 
 [tasks."test:idle-wrap"]
-description = "idle-wrap MCP: учёт запросов по id, отмена, истечение (без браузера)"
+description = "idle-wrap MCP: учёт запросов по id, отмена, истечение и EOF (без браузера)"
 run = "test/idle-wrap-test.sh"
 
 [tasks."test:pw"]
@@ -47,7 +47,7 @@ vt k6 run --quiet test/k6-load.js
 """
 
 [tasks."test:mcp"]
-description = "chrome-devtools MCP: тем же docker-запуском, что в .mcp.json"
+description = "chrome-devtools MCP: профили, скриншоты, idle и уборка через штатный запуск"
 depends = ["up"]
 run = "test/mcp-smoke.sh"
 

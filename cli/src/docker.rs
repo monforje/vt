@@ -178,20 +178,20 @@ pub fn owner_alive(pid: &str, scope: &str, local: Option<&str>) -> Option<bool> 
     platform::process_alive(pid.parse().ok()?)
 }
 
-/// Имена контейнеров vt-job-*, чей клиент (процесс vt в нашем PID-namespace) завершился.
+/// Имена контейнеров заданий и MCP, чей клиент завершился в нашем PID-namespace.
 pub fn orphans() -> Vec<(String, String)> {
-    let Ok(o) = docker().args(["ps", "--filter", "label=vt.owner", "--format", "{{.Names}} {{.Label \"vt.owner\"}} {{.Label \"vt.pidns\"}}"]).stderr(Stdio::null()).output() else { return vec![] };
+    let Ok(o) = docker().args(["ps", "--filter", "label=vt.owner", "--format", "{{.Names}} {{.Label \"vt.owner\"}} {{.Label \"vt.pidns\"}} {{.Label \"vt.role\"}}"]).stderr(Stdio::null()).output() else { return vec![] };
     let me = platform::pid_scope();
     String::from_utf8_lossy(&o.stdout).lines().filter_map(|l| {
         let mut it = l.split_whitespace();
         let (n, p, ns) = (it.next()?, it.next()?, it.next().unwrap_or(""));
-        if !n.starts_with("vt-job-") { return None; }
-        // чужой namespace (или старая версия без метки) — не наш, судить не можем: его добьёт пульс
+        if !n.starts_with("vt-job-") && it.next() != Some("mcp") { return None; }
+        // В чужом namespace или без метки владельца безопасно установить сироту нельзя.
         (owner_alive(p, ns, me.as_deref()) == Some(false)).then(|| (n.to_string(), p.to_string()))
     }).collect()
 }
 
-/// Контейнеры vt-job-*, чей клиент умер, — убиваем. Страховка на случай SIGKILL клиента (основная — пульс).
+/// Убираем задания и MCP, оставшиеся без процесса-владельца.
 pub fn reap_orphans() {
     for (name, pid) in orphans() {
         eprintln!("vt: убиваю осиротевший контейнер {name} (клиент {pid} завершился)");
@@ -462,30 +462,82 @@ impl Spec {
     }
 }
 
-/// Запустить chrome-devtools MCP-сервер поверх stdio в Docker-контейнере (с idle-wrap).
-pub fn mcp() -> Result<i32> {
-    ensure_image()?;
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum McpProfile { Debug, Full }
+
+#[derive(clap::Args)]
+pub struct McpArgs {
+    /// Debug: живые действия, консоль, сеть и трейсы; full: все штатные инструменты MCP
+    #[arg(long, value_enum, default_value = "debug")]
+    profile: McpProfile,
+    /// Не уменьшать скриншоты (в профиле full это и так по умолчанию)
+    #[arg(long)]
+    full_size_screenshots: bool,
+    /// Игнорировать ошибки TLS (только для доверенных тестовых стендов)
+    #[arg(long)]
+    accept_insecure_certs: bool,
+}
+
+fn mcp_seconds(name: &str, value: Option<&str>, default: u32, allow_zero: bool) -> Result<u32> {
+    match value {
+        None => Ok(default),
+        Some(v) => v.parse::<u32>().ok().filter(|&n| allow_zero || n > 0).ok_or_else(|| {
+            usage(format!("{name}: ожидается целое число секунд {}", if allow_zero { "≥ 0" } else { "> 0" }))
+        }),
+    }
+}
+
+fn mcp_env_seconds(name: &str, default: u32, allow_zero: bool) -> Result<u32> {
+    let value = match std::env::var(name) {
+        Ok(v) => Some(v),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(_) => return Err(usage(format!("{name}: ожидается число секунд"))),
+    };
+    mcp_seconds(name, value.as_deref(), default, allow_zero)
+}
+
+/// Запустить chrome-devtools MCP поверх stdio. Без idle — напрямую, без прокси JSON-RPC.
+pub fn mcp(a: McpArgs) -> Result<i32> {
+    let idle = mcp_env_seconds("VT_MCP_IDLE_SEC", 0, true)?;
+    let pending = mcp_env_seconds("VT_MCP_PENDING_SEC", 300, false)?;
     let (chrome, _) = chrome_dir()?;
+    ensure_image()?;
+    if interrupted() { return Err(err(130, "запуск MCP прерван")); }
     let mem = std::env::var("VT_MCP_MEMORY").unwrap_or_else(|_| "2g".into());
     let cpus = std::env::var("VT_MCP_CPUS").unwrap_or_else(|_| "2".into());
+    let pid = std::process::id();
+    let suffix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+    let name = format!("vt-mcp-{pid}-{suffix:x}");
     let mut c = docker();
     c.args([
-        "run", "-i", "--rm", "--init",
+        "run", "-i", "--rm", "--init", "--name", &name,
     ]).args(runtime_args()?).args([
         "--memory", &mem, "--memory-swap", &mem, "--cpus", &cpus, "--pids-limit", "1024",
         "--label", "vt.role=mcp",
-        "--label", &format!("vt.owner={}", std::process::id()),
+        "--label", &format!("vt.owner={pid}"),
         "--label", &format!("vt.pidns={}", platform::pid_scope().unwrap_or_default()),
+        "--label", &format!("vt.cwd={}", crate::util::cwd().display()),
         "--mount", &bind_arg(&chrome, "/opt/chrome", true)?,
-        "--entrypoint", "node",
-        &tag(),
-        "/usr/local/lib/vt/idle-wrap.cjs",
-        "--executablePath", "/opt/chrome/chrome-headless-shell",
-        "--headless", "--isolated", "--chromeArg=--no-sandbox",
-        "--acceptInsecureCerts", "--no-usage-statistics", "--no-performance-crux",
+        // Версия управляется Dockerfile, а в эфемерном контейнере кэш проверки всё равно пропадает.
+        "-e", "CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS=1",
     ]);
-    let st = c.status().context("не удалось запустить docker для MCP")?;
-    Ok(st.code().unwrap_or(1))
+    if idle > 0 {
+        c.args(["-e", &format!("VT_MCP_IDLE_SEC={idle}"), "-e", &format!("VT_MCP_PENDING_SEC={pending}"),
+            "--entrypoint", "node", &tag(), "/usr/local/lib/vt/idle-wrap.cjs"]);
+    } else {
+        c.args(["--entrypoint", "chrome-devtools-mcp", &tag()]);
+    }
+    c.args([
+        "--executablePath", "/opt/chrome/chrome-headless-shell", "--headless", "--isolated",
+        "--chromeArg=--no-sandbox", "--no-usage-statistics", "--no-performance-crux",
+    ]);
+    if let McpProfile::Debug = a.profile {
+        c.args(["--no-category-emulation", "--no-category-memory"]);
+        if !a.full_size_screenshots { c.args(["--screenshotMaxWidth=1280", "--screenshotMaxHeight=1600"]); }
+    }
+    if a.accept_insecure_certs { c.arg("--acceptInsecureCerts"); }
+    let out = exec(c, Some(&name), Duration::MAX, false)?;
+    Ok(out.code.unwrap_or(1))
 }
 
 #[cfg(test)]
@@ -498,6 +550,17 @@ mod tests {
         assert_eq!(desktop_url("https://user@[::1]:123/?a=localhost"), "https://user@host.docker.internal:123/?a=localhost");
         assert_eq!(desktop_url("http://127.0.0.1"), "http://host.docker.internal");
         assert_eq!(desktop_url("http://localhost.example/localhost"), "http://localhost.example/localhost");
+    }
+
+    #[test]
+    fn mcp_seconds_validate_before_docker() {
+        assert_eq!(mcp_seconds("idle", None, 0, true).unwrap(), 0);
+        assert_eq!(mcp_seconds("idle", Some("0"), 90, true).unwrap(), 0);
+        assert_eq!(mcp_seconds("pending", Some("15"), 300, false).unwrap(), 15);
+        assert!(mcp_seconds("pending", Some("0"), 300, false).is_err());
+        for invalid in ["", "-1", "1.5", "4294967296"] {
+            assert!(mcp_seconds("idle", Some(invalid), 0, true).is_err());
+        }
     }
 
     #[test]

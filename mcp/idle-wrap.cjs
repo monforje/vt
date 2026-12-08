@@ -1,101 +1,75 @@
-// Обёртка над chrome-devtools-mcp: пока клиент молчит VT_MCP_IDLE_SEC секунд (по умолчанию 90), MCP-сервер
-// вместе с браузером убивается — chrome не висит в фоне и не жрёт CPU/RAM. На следующем запросе сервер
-// запускается заново, клиенту повторно проигрывается initialize (его ответ глотается), так что сессия
-// для клиента не рвётся. Состояние страниц между простоями теряется (--isolated и так одноразовый профиль).
-// Конец stdin → завершение контейнера.
+// Только для opt-in idle. Закрываем всю MCP-сессию, не подменяя уже выданные pageId и состояние.
 const { spawn } = require("node:child_process");
-const readline = require("node:readline");
+const { createInterface } = require("node:readline");
+const { performance } = require("node:perf_hooks");
 
-const IDLE_MS = (Number(process.env.VT_MCP_IDLE_SEC) || 90) * 1000;
-const ARGS = process.argv.slice(2);
-const REINIT_ID = "vt-reinit";
+const idle = Number(process.env.VT_MCP_IDLE_SEC) * 1000;
+const pendingTtl = Number(process.env.VT_MCP_PENDING_SEC ?? 300) * 1000;
+if (!Number.isFinite(idle) || idle <= 0 || !Number.isFinite(pendingTtl) || pendingTtl <= 0) {
+  console.error("vt mcp: idle wrapper requires positive VT_MCP_IDLE_SEC and VT_MCP_PENDING_SEC");
+  process.exit(2);
+}
 
-let child = null;
-let ready = false; // child инициализирован (для перезапущенного — после ответа на REINIT_ID)
-let queue = []; // строки, ждущие готовности child
-let initMsg = null; // первый initialize клиента
-let initedMsg = null; // notifications/initialized клиента
-let last = Date.now();
-// запросы клиента без ответа: id → время. Ответ или notifications/cancelled снимают запись, зависшие истекают через
-// VT_MCP_PENDING_SEC (по умолчанию 300 с) — иначе один потерянный ответ навсегда держал бы chrome живым.
+const child = spawn("chrome-devtools-mcp", process.argv.slice(2), { stdio: ["pipe", "pipe", "inherit"] });
 const pending = new Map();
-const PENDING_MS = (Number(process.env.VT_MCP_PENDING_SEC) || 300) * 1000;
-const idKey = (id) => JSON.stringify(id);
+let last = performance.now();
+let stopped = false;
+let killTimer;
 
-function send(line) {
-  child.stdin.write(line + "\n");
-}
-
-function start(replay) {
-  ready = !replay;
-  child = spawn("chrome-devtools-mcp", ARGS, { stdio: ["pipe", "pipe", "inherit"] });
-  const me = child;
-  readline.createInterface({ input: me.stdout }).on("line", (line) => {
-    if (me !== child) return;
-    if (line.includes(REINIT_ID)) {
-      let m;
-      try { m = JSON.parse(line); } catch { m = null; }
-      if (m && m.id === REINIT_ID) {
-        if (initedMsg) send(initedMsg);
-        ready = true;
-        for (const q of queue) send(q);
-        queue = [];
-        return;
-      }
-    }
-    let r = null;
-    try { r = JSON.parse(line); } catch {}
-    if (r && r.id !== undefined && r.method === undefined) pending.delete(idKey(r.id)); // ответ на запрос клиента
-    last = Date.now();
-    process.stdout.write(line + "\n");
+// Наблюдаем JSON-RPC по строкам, а исходные байты передаём через pipe с backpressure.
+function observe(stream, onMessage) {
+  return createInterface({ input: stream, crlfDelay: Infinity }).on("line", (line) => {
+    last = performance.now();
+    let message;
+    try { message = JSON.parse(line); } catch { return; }
+    if (message && typeof message === "object") onMessage(message);
   });
-  me.on("exit", (code) => {
-    if (me !== child) return; // убит нами из-за простоя
-    process.exit(code ?? 0);
-  });
-  if (replay && initMsg) {
-    const m = JSON.parse(initMsg);
-    m.id = REINIT_ID;
-    send(JSON.stringify(m));
-  }
 }
 
-function stopIdle() {
-  const old = child;
-  child = null;
-  ready = false;
-  old.kill("SIGTERM");
-  // --init (tini) в контейнере добьёт осиротевший chrome; на всякий случай — SIGKILL через 3 с
-  setTimeout(() => { try { old.kill("SIGKILL"); } catch {} }, 3000).unref();
+const client = observe(process.stdin, (m) => {
+  if (m.id !== undefined && typeof m.method === "string") pending.set(m.id, last);
+  if (m.method === "notifications/cancelled") pending.delete(m.params?.requestId);
+});
+const server = observe(child.stdout, (m) => {
+  if (m.id !== undefined && m.method === undefined) pending.delete(m.id);
+});
+process.stdin.pipe(child.stdin);
+child.stdout.pipe(process.stdout, { end: false });
+
+function stop(signal = false) {
+  if (stopped) return;
+  stopped = true;
+  process.stdin.unpipe(child.stdin);
+  child.stdin.end();
+  if (signal) child.kill("SIGTERM");
+  // При зависшем shutdown завершение wrapper завершит и контейнер с его браузером.
+  killTimer = setTimeout(() => child.kill("SIGKILL"), 5500).unref();
 }
 
-start(false);
-
-readline.createInterface({ input: process.stdin }).on("line", (line) => {
-  last = Date.now();
-  let m = null;
-  try { m = JSON.parse(line); } catch {}
-  if (m && m.method === "initialize" && !initMsg) initMsg = line;
-  if (m && m.method === "notifications/initialized") initedMsg = line;
-  if (m && m.id !== undefined && m.method) pending.set(idKey(m.id), Date.now());
-  if (m && m.method === "notifications/cancelled" && m.params) pending.delete(idKey(m.params.requestId));
-  if (!child) start(true);
-  if (ready) send(line);
-  else queue.push(line);
-}).on("close", () => {
-  if (child) child.stdin.end();
-  setTimeout(() => process.exit(0), 2000);
+client.on("close", () => stop());
+for (const signal of ["SIGTERM", "SIGINT"]) process.on(signal, () => stop(true));
+child.stdin.on("error", (error) => {
+  if (error.code !== "EPIPE") console.error(`vt mcp: upstream stdin: ${error.message}`);
+  stop(true);
+});
+child.on("error", (error) => console.error(`vt mcp: ${error.message}`));
+child.on("close", (code) => {
+  clearTimeout(killTimer);
+  clearInterval(ticker);
+  stopped = true;
+  client.close();
+  server.close();
+  process.stdin.destroy();
+  process.exitCode = code ?? 1;
 });
 
-for (const s of ["SIGTERM", "SIGINT"]) {
-  process.on(s, () => {
-    if (child) child.kill(s);
-    setTimeout(() => process.exit(0), 2000);
-  });
-}
-
-setInterval(() => {
-  const now = Date.now();
-  for (const [k, t] of pending) if (now - t > PENDING_MS) pending.delete(k);
-  if (child && ready && pending.size === 0 && now - last > IDLE_MS) stopIdle();
-}, 5000).unref();
+const ticker = setInterval(() => {
+  if (stopped) return;
+  const now = performance.now();
+  for (const [id, time] of pending) if (now - time >= pendingTtl) pending.delete(id);
+  if (!pending.size && now - last >= idle) {
+    console.error("vt mcp: idle timeout; browser session closed. Reconnect to start a new session.");
+    // Upstream handles EOF and exits cleanly, even with a live browser.
+    stop();
+  }
+}, Math.min(idle, 1000)).unref();

@@ -28,7 +28,7 @@ AI agents are blind to UI regressions unless you give them fast, token-efficient
 - **Warm browser mode (`vt serve`)** — keeps Chrome warm for 1.5–3× faster runs and auto-exits when idle.
 - **Self-healing auth (`--auth`)** — detects expired sessions (401 / `/login` redirect), re-logs in via `vt.yaml` profile, and retries automatically.
 - **Full-stack diagnostics** — every run saves `manifest.json`, `shots/`, `network.jsonl`, `console.jsonl`, `steps.jsonl`, and `error.png` under `.vt/runs/<id>/`.
-- **Resource-safe for parallel agents** — global `VT_SLOTS` semaphore, memory/CPU/PID limits, orphan reaping, and idle-killing MCP wrapper.
+- **Resource-safe for parallel agents** — global `VT_SLOTS` semaphore, memory/CPU/PID limits and orphan reaping (including MCP containers).
 
 ---
 
@@ -75,6 +75,16 @@ AI agents are blind to UI regressions unless you give them fast, token-efficient
 ```
 
 </details>
+
+### Live DevTools sessions
+
+- Enable this MCP only in clients/projects that need interactive debugging or Chrome performance traces. CLI workflows do not use it, and `vt serve` keeps a separate browser.
+- `vt mcp` defaults to `--profile debug`: navigation, page actions, console, network and performance tracing, without the emulation or memory categories. Inline screenshots fit within **1280×1600**. Add `--full-size-screenshots` when exact pixels matter, or `--profile full` to restore the upstream tool catalog and uncapped screenshots.
+- The browser session stays alive while the MCP connection is open, so tabs, sign-in and manual traces survive pauses. To release it automatically, set `VT_MCP_IDLE_SEC` in the client’s MCP environment (`0` by default; try `300` for a disposable session). Idle shutdown **closes the connection**: reconnect for a new browser. With idle enabled, unanswered requests hold the session for up to `VT_MCP_PENDING_SEC` (default `300`). A running manual trace is not an unanswered request; leave idle disabled if you need to pause before stopping a trace.
+- TLS verification stays on; add `--accept-insecure-certs` only for a trusted test site. Usage statistics, CrUX and upstream update checks are disabled. No project files or host browser profile are mounted for MCP.
+- Close or disable the MCP server in the client when done. `vt ps` lists MCP containers, and `vt gc` can remove containers whose local `vt` owner died.
+
+[Closed Chrome DevTools MCP audit](docs/reviews/review-2026-12-08-mcp_closed.md)
 
 ---
 
@@ -133,7 +143,7 @@ flowchart LR
 | **Lighthouse Audits** | `vt lh URL --min 90` | Performance, Accessibility, Best Practices, SEO scores + screenshot |
 | **Load & Browser Perf** | `vt k6 run script.js` | `k6` HTTP load tests & browser-level performance scenarios |
 | **Full Playwright** | `vt pw test` | Runs your existing Playwright test suite inside the container |
-| **Live Step Debugging** *(optional)* | `vt mcp` | `chrome-devtools-mcp` over stdio with idle auto-kill (`idle-wrap.cjs`) |
+| **Live Step Debugging** *(optional)* | `vt mcp` | `chrome-devtools-mcp` over stdio with an isolated browser and opt-in idle shutdown |
 
 ---
 
@@ -148,7 +158,7 @@ flowchart TB
     App["Target Web App<br/>(localhost / *.localhost / VPN / Docker network)"]
 
     Agent -->|"CLI commands or stdio MCP"| CLI
-    CLI -->|"Mounts /opt/chrome:ro + /work"| Docker
+    CLI -->|"Mounts /opt/chrome:ro; project mount for CLI jobs only"| Docker
     Cache -->|"Mounted read-only"| Docker
     Docker -->|"host network / Docker Desktop bridge"| App
 ```
@@ -157,7 +167,7 @@ flowchart TB
 
 - **Playwright** `1.65.0` & `@playwright/test`
 - **Lighthouse** `13.6.0`
-- **chrome-devtools-mcp** `1.12.0` (wrapped with `idle-wrap.cjs` to free RAM/CPU after idle)
+- **chrome-devtools-mcp** `1.12.0` (runs directly by default; optional idle shutdown)
 - **k6** `2.3.0` (with browser module)
 - **axe-core** `4.10.3`
 
@@ -166,7 +176,7 @@ flowchart TB
 ## 🛠 Development & Testing
 
 ```bash
-# Run Rust unit tests (29 tests, inside Docker rust:alpine)
+# Run Rust unit tests (inside Docker rust:alpine)
 cli/build.sh --test
 
 # Run full test suite via mise (unit, E2E, Playwright, k6, MCP, acceptance)

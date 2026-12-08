@@ -36,7 +36,7 @@ enum Cmd {
     /// Установить skill vt для AI-агентов (Claude, Antigravity, Codex, Cursor, OpenCode) и показать MCP-конфиг
     Setup(setup::SetupArgs),
     /// Запустить chrome-devtools MCP-сервер (stdio) в Docker
-    Mcp,
+    Mcp(docker::McpArgs),
     /// Собрать Docker-образ (обычно не нужно: собирается при первом запуске)
     Build,
     /// Управление chrome-headless-shell
@@ -313,11 +313,11 @@ fn chrome(cmd: ChromeCmd) -> Result<i32> {
 
 fn run() -> Result<i32> {
     let cli = Cli::parse();
-    config::load()?;
+    if !matches!(cli.cmd, Cmd::Mcp(_)) { config::load()?; }
     match cli.cmd {
         Cmd::Doctor { json } => doctor(json),
         Cmd::Setup(a) => setup::run(a),
-        Cmd::Mcp => docker::mcp(),
+        Cmd::Mcp(a) => docker::mcp(a),
         Cmd::Build => { docker::build()?; println!("{}", docker::tag()); Ok(0) }
         Cmd::Chrome { cmd } => chrome(cmd),
         Cmd::Serve { cmd } => match cmd {
