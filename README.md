@@ -1,8 +1,8 @@
 <div align="center">
 
-# `vt` — The Best Plugin for Agent Visual Testing
+# `vt` — Visual Testing for Coding Agents
 
-**One CLI binary + Docker. Zero host browser mess. Built for every AI coding agent.**
+**One CLI + Docker for screenshots, UI checks, and browser flows. Use it with Codex, OpenCode, Claude Code, or directly from the terminal.**
 
 [![Release](https://img.shields.io/github/v/release/monforje/vt?style=for-the-badge&logo=github&color=black)](https://github.com/monforje/vt/releases)
 [![CI](https://img.shields.io/github/actions/workflow/status/monforje/vt/ci.yml?style=for-the-badge&logo=githubactions&label=CI)](https://github.com/monforje/vt/actions/workflows/ci.yml)
@@ -11,113 +11,54 @@
 [![MCP](https://img.shields.io/badge/MCP-Optional%20DevTools-6e56cf?style=for-the-badge)](.mcp.json)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow?style=for-the-badge)](LICENSE)
 
-[Quick Start](#-quick-start) · [Supported Agents](#-works-with-every-ai-agent) · [Platforms](#-platforms) · [Test Matrix](#-what-you-can-test) · [Architecture](#-how-it-works) · [Docker Desktop smoke test](docs/next-updates/cross-platform_closed.md)
+[Quick Start](#quick-start) · [Agent Setup](#agent-setup) · [Platforms](#platforms) · [What You Can Test](#what-you-can-test) · [DevTools MCP](#live-devtools-sessions) · [Architecture](#how-it-works)
 
 </div>
 
 ---
 
-## Why `vt`?
+## Quick Start
 
-AI agents are blind to UI regressions unless you give them fast, token-efficient eyes.
-`vt` gives **any** AI agent a complete browser testing lab inside a single CLI + Docker container:
+Install Docker, download the archive for your OS from [GitHub Releases](https://github.com/monforje/vt/releases), and put the extracted `vt` (or `vt.exe`) on `PATH`. Follow the install guide for [Nix](docs/guides/nix.md), [Windows](docs/guides/windows.md), [macOS](docs/guides/macos.md), or [Debian / Ubuntu](docs/guides/debian.md). See [Platforms](#platforms) for target names and runtime requirements.
 
-- **CLI-first, not MCP-bloated** — all core workflows (`snap`, `lint`, `a11y`, `shot`, `grid`, `check`, `flow`, `guide`, `lh`, `k6`, `pw`) run as fast CLI commands without loading dozens of MCP tool schemas into context.
-- **Zero host dependencies** — no Node, Python, Playwright, or system Chrome pollution. Just `vt` + Docker.
-- **Token-efficient by design** — start cheap with `vt snap` (a11y/DOM text, ~100–500 tokens) and `vt lint`, then escalate to `vt shot`, `vt grid`, or `vt check` only when needed.
-- **Warm browser mode (`vt serve`)** — keeps Chrome warm for 1.5–3× faster runs and auto-exits when idle.
-- **Self-healing auth (`--auth`)** — detects expired sessions (401 / `/login` redirect), re-logs in via `vt.yaml` profile, and retries automatically.
-- **Full-stack diagnostics** — every run saves `manifest.json`, `shots/`, `network.jsonl`, `console.jsonl`, `steps.jsonl`, and `error.png` under `.vt/runs/<id>/`.
-- **Resource-safe for parallel agents** — global `VT_SLOTS` semaphore, memory/CPU/PID limits and orphan reaping (including MCP containers).
+```bash
+vt chrome install                    # Downloads Linux amd64 Chrome Headless Shell
+vt doctor                            # Checks Docker, the image, and Chrome
+vt snap http://localhost:3000        # Text snapshot of your running app
+vt shot http://localhost:3000        # Screenshot; prints the artifact path
+```
 
----
+`vt` builds its Docker image as needed. No system Chrome, Node.js, or Playwright installation is required. The same commands work from a terminal, a script, or an agent with shell access.
 
-## 🖥 Platforms
+## Agent Setup
 
-| Platform | Status | Distribution | Notes |
-|---|---|---|---|
-| ![Linux](https://img.shields.io/badge/Linux%20x86__64-Supported-2ea44f?style=flat-square&logo=linux&logoColor=white) | **Ready** | Static `musl` `.tar.gz` | Works on any Linux distro with Docker |
-| ![Debian](https://img.shields.io/badge/Debian%20%2F%20Ubuntu-Supported-A81D33?style=flat-square&logo=debian&logoColor=white) | **Ready** | `.deb` (`amd64`) | `sudo apt install ./vt_*_amd64.deb` |
-| ![NixOS](https://img.shields.io/badge/NixOS%20%2F%20Nix-Supported-5277C3?style=flat-square&logo=nixos&logoColor=white) | **Ready** | `flake.nix` | `nix run github:monforje/vt` |
-| macOS Intel / Apple Silicon | **Preview** | Native `.tar.gz` | Docker Desktop in Linux container mode; Apple Silicon runs the `linux/amd64` image under emulation |
-| Windows x64 | **Preview** | Native `.zip` with `vt.exe` | Docker Desktop with Linux containers; no Developer Mode required |
-| Linux ARM64 | **Preview** | Static `musl` `.tar.gz` | Docker must be able to run `linux/amd64` images (QEMU/binfmt) |
+**Codex, OpenCode, and other clients that discover Agent Skills in `.agents/skills` can use the same skill.** No Claude Code plugin or MCP setup is required for screenshots, layout checks, or flows.
 
----
+```bash
+vt setup --agent agents --project   # .agents/skills/vt/SKILL.md in this project
+vt setup --agent agents             # ~/.agents/skills/vt/SKILL.md for this user
+```
 
-## 🤖 Works with Every AI Agent
+Choose the project install to share the skill with the team, or the user install to keep it available across projects. The [skill](skills/vt/SKILL.md) tells the agent when to run `vt` and where to find the results; `vt` still needs to be on the agent's `PATH`, and the agent needs permission to run it with Docker. Try asking: “Check this page at mobile width with `vt` and show me the screenshot.”
 
-`vt` is **agent-agnostic** and **CLI-first**. All you really need is the `vt` binary + `SKILL.md` (`vt setup`) — **no MCP server is required** for screenshots, layout lint, a11y, visual regression, flows, Lighthouse, or k6.
+For client-specific skill directories, use `vt setup --agent claude`, `--agent antigravity`, `--agent codex`, `--agent cursor`, or `--agent opencode`. Plain `vt setup` detects local agent directories; `vt setup --agent all` installs to all supported locations. The [Claude Code plugin](.claude-plugin/plugin.json) is another optional way to load the skill and connect DevTools.
 
-> **Optional MCP (`vt mcp`):** `chrome-devtools-mcp` is also bundled for the rare cases when an agent needs live step-by-step DevTools debugging or performance traces. Everything else runs faster and cheaper via the CLI.
+## Platforms
 
-| Agent | Skill Auto-Install (`vt setup`) | Optional MCP (`vt mcp`) |
+| Platform | Status | Release target / package |
 |---|---|---|
-| ![Claude Code](https://img.shields.io/badge/Claude%20Code-Supported-D97757?style=flat-square&logo=anthropic&logoColor=white) | `~/.claude/skills/vt/SKILL.md` | Optional (`.mcp.json` / `vt mcp`) |
-| ![Antigravity](https://img.shields.io/badge/Antigravity-Supported-4285F4?style=flat-square&logo=google&logoColor=white) | `~/.gemini/antigravity/skills/vt/SKILL.md` | Optional (`vt mcp`) |
-| ![Codex](https://img.shields.io/badge/OpenAI%20Codex-Supported-412991?style=flat-square&logo=openai&logoColor=white) | `~/.codex/skills/vt/SKILL.md` | Optional (`vt mcp`) |
-| ![Cursor](https://img.shields.io/badge/Cursor-Supported-000000?style=flat-square) | `~/.cursor/skills/vt/SKILL.md` | Optional (`vt mcp`) |
-| ![OpenCode](https://img.shields.io/badge/OpenCode-Supported-10b981?style=flat-square) | `~/.config/opencode/skills/vt/SKILL.md` | Optional (`vt mcp`) |
-| ![Universal](https://img.shields.io/badge/Any%20Agent%20(.agents)-Supported-6366f1?style=flat-square) | `~/.agents/skills/vt/SKILL.md` | Optional (`vt mcp`) |
+| Linux x86_64 | **Ready** | `x86_64-unknown-linux-musl` (`.tar.gz`); Debian/Ubuntu also have an `amd64` `.deb` (`sudo apt install ./vt_VERSION_amd64.deb` (replace `VERSION`)) |
+| NixOS / Nix | **Ready on x86_64 Linux** | `nix profile install github:monforje/vt` |
+| Linux ARM64 | **Preview** | `aarch64-unknown-linux-musl` (`.tar.gz`); requires amd64 emulation via QEMU/binfmt |
+| macOS Intel / Apple Silicon | **Preview** | `x86_64-apple-darwin` / `aarch64-apple-darwin` (`.tar.gz`); Docker Desktop with Linux containers, plus amd64 emulation on Apple Silicon |
+| Windows x64 | **Preview** | `x86_64-pc-windows-msvc` (`.zip`); Docker Desktop with Linux containers, no Developer Mode required |
 
-<details>
-<summary>Optional: MCP config snippet (only needed for live step-by-step DevTools)</summary>
+The CLI is built natively for each release target, but the browser container is **`linux/amd64`** on every platform. Releases include `SHA256SUMS`. For an unreleased revision, the Release workflow also produces a `vt-release-bundle` artifact. The preview targets have CI builds; see the [platform notes and Docker Desktop smoke tests](docs/next-updates/cross-platform_closed.md) for host validation.
 
-```json
-{
-  "mcpServers": {
-    "chrome-devtools": {
-      "command": "vt",
-      "args": ["mcp"]
-    }
-  }
-}
-```
+- **Networking:** Linux uses host networking. On macOS/Windows, Docker Desktop uses bridge networking. `vt` rewrites loopback addresses in direct capture URLs (including `goto` and `wait_http`) and in `BASE_URL` for `vt pw` / `vt k6`. Use `host.docker.internal` explicitly for MCP, hardcoded test URLs, and app redirects or requests that must reach the host.
+- **Files:** On Windows, `.vt/latest` is a text pointer, not a symlink. Use `run_dir` or the artifact paths from the output; `vt diff-run A latest` still works. For `vt serve`, keep the project under your home directory and make the project and Chrome cache accessible to Docker Desktop.
 
-</details>
-
-### Live DevTools sessions
-
-- Enable this MCP only in clients/projects that need interactive debugging or Chrome performance traces. CLI workflows do not use it, and `vt serve` keeps a separate browser.
-- `vt mcp` defaults to `--profile debug`: navigation, page actions, console, network and performance tracing, without the emulation or memory categories. Inline screenshots fit within **1280×1600**. Add `--full-size-screenshots` when exact pixels matter, or `--profile full` to restore the upstream tool catalog and uncapped screenshots.
-- The browser session stays alive while the MCP connection is open, so tabs, sign-in and manual traces survive pauses. To release it automatically, set `VT_MCP_IDLE_SEC` in the client’s MCP environment (`0` by default; try `300` for a disposable session). Idle shutdown **closes the connection**: reconnect for a new browser. With idle enabled, unanswered requests hold the session for up to `VT_MCP_PENDING_SEC` (default `300`). A running manual trace is not an unanswered request; leave idle disabled if you need to pause before stopping a trace.
-- TLS verification stays on; add `--accept-insecure-certs` only for a trusted test site. Usage statistics, CrUX and upstream update checks are disabled. No project files or host browser profile are mounted for MCP.
-- Close or disable the MCP server in the client when done. `vt ps` lists MCP containers, and `vt gc` can remove containers whose local `vt` owner died.
-
-[Closed Chrome DevTools MCP audit](docs/reviews/review-2026-12-08-mcp_closed.md)
-
----
-
-## ⚡ Quick Start
-
-### 1. Install `vt`
-
-```bash
-# Debian / Ubuntu (.deb)
-sudo apt install ./vt_0.2.0_amd64.deb
-
-# NixOS / Nix
-nix profile install github:monforje/vt
-
-# Any Linux x86_64 (tar.gz)
-tar -xzf vt-0.2.0-x86_64-unknown-linux-musl.tar.gz && sudo install -m 755 vt /usr/local/bin/vt
-```
-
-For Linux ARM64 and macOS, pick the matching `.tar.gz` from [Releases](https://github.com/monforje/vt/releases) and put `vt` on `PATH`. On Windows, extract `vt.exe` from the `x86_64-pc-windows-msvc.zip` release asset and add that directory to `PATH`.
-
-### 2. Initialize Browser & Agent Skills
-
-```bash
-vt chrome install   # Downloads chrome-headless-shell into ~/.cache/vibe-harness/
-vt doctor           # Verifies Docker, image, and Chrome
-vt setup            # Installs SKILL.md for detected agents (or: vt setup --agent all)
-```
-
-> The Docker image (`vibe-harness/vt`) builds automatically on first run. On macOS and Windows, `vt` uses Docker Desktop's bridge network: direct HTTP(S) capture URLs and `BASE_URL` with `localhost`, `127.0.0.1`, or `[::1]` map to `host.docker.internal`. Use `host.docker.internal` explicitly in MCP, URLs hardcoded in Playwright/k6 scripts, or application redirects. On Linux, `vt` keeps host networking.
-
----
-
-## 📊 Token-Efficient Escalation & Test Matrix
+## What You Can Test
 
 `vt` is designed around a **cheap-first escalation ladder** — agents start with 100–500 token text checks and only spend image tokens when needed:
 
@@ -147,12 +88,32 @@ flowchart LR
 
 ---
 
-## 🏗 How It Works
+## Live DevTools sessions
+
+`vt mcp` is an optional stdio server for interactive Chrome DevTools, not a requirement for `vt` commands. Register `vt` with the argument `mcp` in your client's MCP settings; the config format depends on the client. The Claude Code plugin comes with a [`.mcp.json`](.mcp.json) for this.
+
+- Enable this MCP only in clients/projects that need interactive debugging or Chrome performance traces. CLI workflows do not use it, and `vt serve` keeps a separate browser.
+- `vt mcp` defaults to `--profile debug`: navigation, page actions, console, network and performance tracing, without the emulation or memory categories. Inline screenshots fit within **1280×1600**. Add `--full-size-screenshots` when exact pixels matter, or `--profile full` to restore the upstream tool catalog and uncapped screenshots.
+- The browser session stays alive while the MCP connection is open, so tabs, sign-in and manual traces survive pauses. To release it automatically, set `VT_MCP_IDLE_SEC` in the client’s MCP environment (`0` by default; try `300` for a disposable session). Idle shutdown **closes the connection**: reconnect for a new browser. With idle enabled, unanswered requests hold the session for up to `VT_MCP_PENDING_SEC` (default `300`). A running manual trace is not an unanswered request; leave idle disabled if you need to pause before stopping a trace.
+- TLS verification stays on; add `--accept-insecure-certs` only for a trusted test site. Usage statistics, CrUX and upstream update checks are disabled. No project files or host browser profile are mounted for MCP.
+- Close or disable the MCP server in the client when done. `vt ps` lists MCP containers, and `vt gc` can remove containers whose local `vt` owner died.
+
+---
+
+## Project Setup and Run Results
+
+- **Configure once in `vt.yaml`.** Set a base URL for relative routes, defaults for viewport and theme, readiness checks, and auth profiles. `vt login app` stores a session for `--auth app`; `vt` can re-login and retry when a profile is configured and its credentials are available. Capture commands don't overwrite the stored session unless you pass `--save-auth`.
+- **Check just what changed.** Use `vt lint /settings --selector main --no-shot` to scope layout checks; keep known noise out with targeted `lint.ignore` entries. For a repeatable UI gate, pair a scoped lint check with `vt flow .vt/ui-smoke.yaml --strict` and put the project commands in `AGENTS.md`.
+- **Debug failed steps without guessing.** `click` and `wait_for` report ambiguous matches and support zero-based `nth` and text with non-breaking spaces. Click diagnostics can show which element intercepted the click. `visible_on_page` prioritizes the active dialog and `main`; `vt snap` flags inner scrolling containers.
+- **Read one result per run.** `--json` on browser jobs emits a `vt/1` manifest with the exit status, warnings, diagnostics, and artifact paths. `.vt/runs/<id>/` keeps each run's manifest, captured frames, network/console logs, and failure artifacts when available. Use `vt validate` and `vt schema` for configs, flows, and manifests.
+- **Keep repeated checks fast.** Use `vt serve` for a warm browser, `vt ps` to inspect active jobs, and `vt gc` to clean up old runs and orphaned containers. Browser jobs have concurrency and resource limits.
+
+## How It Works
 
 ```mermaid
 flowchart TB
     Agent["AI Agent<br/>(Claude / Antigravity / Codex / Cursor / OpenCode)"]
-    CLI["vt CLI (Static Rust musl binary)<br/>Embedded Dockerfile, .cts, idle-wrap.cjs, SKILL.md"]
+    CLI["vt CLI (Native Rust binary)<br/>Embedded Dockerfile, .cts, idle-wrap.cjs, SKILL.md"]
     Cache["~/.cache/vibe-harness/<br/>chrome-headless-shell + slot locks"]
     Docker["Docker Container (vibe-harness/vt)<br/>Node 24 · Playwright · Lighthouse · axe-core · k6 · chrome-devtools-mcp"]
     App["Target Web App<br/>(localhost / *.localhost / VPN / Docker network)"]
@@ -183,6 +144,13 @@ cli/build.sh --test
 mise run test
 ```
 
-## 📄 License
+### Closed reviews
+
+- [Browser context, run manifests, and resource limits](docs/reviews/review-2026-11-18_closed.md)
+- [UI audit: locator diagnostics and scoped layout lint](docs/reviews/review-2026-12-07_closed.md)
+- [Cross-platform builds and Docker Desktop smoke tests](docs/next-updates/cross-platform_closed.md)
+- [Chrome DevTools MCP profiles, session lifecycle, and smoke tests](docs/reviews/review-2026-12-08-mcp_closed.md)
+
+## License
 
 [MIT](LICENSE)
