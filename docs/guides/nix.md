@@ -1,6 +1,6 @@
 # Install `vt` with Nix
 
-The flake builds `vt` on **x86_64 Linux**, including NixOS. It installs the CLI, not Docker or Chrome. For Linux ARM64, use the [release archive](../../README.md#platforms) and enable amd64 emulation.
+The flake builds `vt` on **x86_64 Linux**, including NixOS. It installs the CLI, not Docker; Chrome ships inside the `vt` Docker image. For Linux ARM64, use the [release archive](../../README.md#platforms) and enable amd64 emulation.
 
 ## 1. Prepare Docker and Nix
 
@@ -23,7 +23,6 @@ docker version
 ```bash
 nix profile install github:monforje/vt/v0.2.0
 vt --version
-vt chrome install
 vt doctor
 vt shot http://localhost:3000  # Replace with the URL of your running app
 ```

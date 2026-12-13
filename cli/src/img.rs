@@ -296,7 +296,7 @@ pub fn diff(a: &RgbaImage, b: &RgbaImage, tol: u8) -> Diff {
         }
         regions.push(Region { x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1, px: n });
     }
-    regions.sort_by(|p, q| q.px.cmp(&p.px));
+    regions.sort_by_key(|r| std::cmp::Reverse(r.px));
     Diff {
         w, h, changed,
         ratio: changed as f64 / (w as f64 * h as f64).max(1.0),

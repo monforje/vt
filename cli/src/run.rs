@@ -133,7 +133,7 @@ fn prune(current: &str) {
     let mut list: Vec<(SystemTime, std::path::PathBuf)> = rd.flatten().filter(|e| e.path().is_dir() && e.file_name() != current)
         .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path()))).collect();
     if list.len() < keep { return; }
-    list.sort_by(|a, b| b.0.cmp(&a.0));
+    list.sort_by_key(|e| std::cmp::Reverse(e.0));
     let hour_ago = SystemTime::now() - std::time::Duration::from_secs(3600);
     for (t, p) in list.into_iter().skip(keep) {
         if t < hour_ago { let _ = std::fs::remove_dir_all(p); }

@@ -59,7 +59,7 @@ pub fn gc(keep: usize, older: Option<String>, dry: bool, images: bool, json_out:
     let latest = crate::run::latest_path().and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()));
     let mut list: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(runs).map(|r| r.flatten().filter(|e| e.path().is_dir())
         .map(|e| (e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), e.path())).collect()).unwrap_or_default();
-    list.sort_by(|a, b| b.0.cmp(&a.0));
+    list.sort_by_key(|e| std::cmp::Reverse(e.0));
     let now = std::time::SystemTime::now();
     let mut removed = Vec::new();
     let mut freed = 0u64;
@@ -75,6 +75,7 @@ pub fn gc(keep: usize, older: Option<String>, dry: bool, images: bool, json_out:
     }
     // сироты: контейнеры vt без живого клиента
     if !dry { docker::reap_orphans(); }
+    let legacy_chrome = legacy_chrome_cleanup(dry);
     let mut imgs = Vec::new();
     if images {
         let keep_tags = [docker::tag(), docker::latest()];
@@ -86,9 +87,25 @@ pub fn gc(keep: usize, older: Option<String>, dry: bool, images: bool, json_out:
         }
     }
     let v = json!({"dry_run": dry, "runs_removed": removed.len(), "runs_kept": list.len() - removed.len(), "freed_mb": (freed as f64 / 1048576.0 * 10.0).round() / 10.0,
-        "images_removed": imgs, "removed": removed.iter().take(10).collect::<Vec<_>>()});
+        "images_removed": imgs, "legacy_chrome_removed": legacy_chrome, "removed": removed.iter().take(10).collect::<Vec<_>>()});
     emit(&v, json_out);
     Ok(0)
+}
+
+/// Кэш chrome-headless-shell, который ставили старые версии (`vt chrome install|use`): теперь Chrome внутри образа.
+/// Симлинк от `vt chrome use` удаляется сам по себе, без каталога, на который он указывает.
+fn legacy_chrome_cleanup(dry: bool) -> Vec<String> {
+    let dir = docker::home().join(".cache/vibe-harness/chrome-headless-shell");
+    let mut removed = Vec::new();
+    for p in [dir.with_extension("path"), dir] {
+        let Ok(meta) = std::fs::symlink_metadata(&p) else { continue };
+        removed.push(p.display().to_string());
+        if dry { continue; }
+        let _ = if meta.is_dir() { std::fs::remove_dir_all(&p) }
+            else if cfg!(windows) && meta.file_type().is_symlink() { std::fs::remove_dir(&p).or_else(|_| std::fs::remove_file(&p)) }
+            else { std::fs::remove_file(&p) };
+    }
+    removed
 }
 
 fn dir_size(p: &Path) -> u64 {

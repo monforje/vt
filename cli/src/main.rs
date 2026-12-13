@@ -15,7 +15,7 @@ mod setup;
 mod slots;
 mod util;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, Result};
 use errors::*;
 use clap::{Args, Parser, Subcommand};
 use docker::Spec;
@@ -31,7 +31,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Проверить docker, образ и Chrome
+    /// Проверить docker и образ (Chrome уже внутри образа)
     Doctor { #[arg(long)] json: bool },
     /// Установить skill vt для AI-агентов (Claude, Antigravity, Codex, Cursor, OpenCode) и показать MCP-конфиг
     Setup(setup::SetupArgs),
@@ -39,8 +39,9 @@ enum Cmd {
     Mcp(docker::McpArgs),
     /// Собрать Docker-образ (обычно не нужно: собирается при первом запуске)
     Build,
-    /// Управление chrome-headless-shell
-    Chrome { #[command(subcommand)] cmd: ChromeCmd },
+    /// Больше не нужна: Chrome вшит в образ. Оставлена, чтобы старые скрипты с `vt chrome install` не падали
+    #[command(hide = true, trailing_var_arg = true, allow_hyphen_values = true)]
+    Chrome { args: Vec<String> },
     /// Держать браузер запущенным: start | stop | status. Команды shot/grid/snap/check/flow/guide станут быстрее (без холодного старта)
     Serve { #[command(subcommand)] cmd: ServeCmd },
     /// Playwright CLI целиком (test, codegen, screenshot, pdf, show-trace…)
@@ -87,16 +88,6 @@ enum Cmd {
     Diff(DiffArgs),
     /// Операции над готовыми картинками (без браузера)
     Img { #[command(subcommand)] cmd: ImgCmd },
-}
-
-#[derive(Subcommand)]
-enum ChromeCmd {
-    /// Скачать chrome-headless-shell (Chrome for Testing) в ~/.cache/vibe-harness
-    Install { #[arg(long)] version: Option<String> },
-    /// Использовать уже установленный каталог (создаёт симлинк в кэше)
-    Use { dir: String },
-    /// Показать, какой Chrome будет использован
-    Path,
 }
 
 #[derive(Subcommand)]
@@ -226,89 +217,19 @@ fn doctor(json: bool) -> Result<i32> {
         _ => (false, "недоступен (docker не запущен или нет прав)".into()),
     };
     let image_ok = docker_ok && docker::image_exists(&docker::tag());
-    let chrome = docker::chrome_dir();
-    let (chrome_ok, chrome_info) = match &chrome {
-        Ok((d, src)) => {
-            let ver = std::fs::read_to_string(d.join("VERSION")).map(|s| s.trim().to_string()).unwrap_or_else(|_| {
-                if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-                    std::process::Command::new(d.join("chrome-headless-shell")).arg("--version").output()
-                        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
-                } else { String::new() }
-            });
-            (true, json!({"dir": d.display().to_string(), "source": src, "version": ver}))
-        }
-        Err(e) => (false, json!({"error": e.to_string()})),
-    };
-    let ok = docker_ok && image_ok && chrome_ok;
+    // Chrome вшит в образ: его версия известна, только когда образ уже собран.
+    let chrome = if image_ok { docker::chrome_version() } else { None };
+    let ok = docker_ok && image_ok;
     let mut hints = Vec::new();
     if !docker_ok { hints.push("запустите docker и проверьте доступ пользователя".to_string()); }
     if docker_ok && !image_ok { hints.push("образ соберётся при первом запуске или вручную: vt build".into()); }
-    if !chrome_ok { hints.push("vt chrome install  (или vt chrome use <dir>)".into()); }
     let cfg = config::get();
     let orphans = if docker_ok { docker::orphans() } else { vec![] };
     if !orphans.is_empty() { hints.push(format!("осиротевшие контейнеры ({}): vt gc уберёт", orphans.len())); }
     if docker_ok && docker::serve_exists_any() && !docker::serve_running() { hints.push("vt-server от старой версии: vt serve start".into()); }
     emit(&json!({"ok": ok, "config": cfg.file.as_ref().map(|p| p.display().to_string()), "slots": slots::count(), "orphans": orphans, "docker": {"ok": docker_ok, "version": docker_ver},
-        "image": {"ok": image_ok, "tag": docker::tag()}, "chrome": chrome_info, "hints": hints}), json);
+        "image": {"ok": image_ok, "tag": docker::tag()}, "chrome": {"bundled": true, "version": chrome}, "hints": hints}), json);
     Ok(if ok { 0 } else { 1 })
-}
-
-const CHROME_INSTALL: &str = r#"set -e
-v="${VT_VER:-$(curl -fsS https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions.json | jq -r .channels.Stable.version)}"
-echo "chrome-headless-shell $v" >&2
-curl -fsSL -o /tmp/c.zip "https://storage.googleapis.com/chrome-for-testing-public/$v/linux64/chrome-headless-shell-linux64.zip"
-unzip -q /tmp/c.zip -d /tmp/x
-find /out -mindepth 1 -delete
-cp -r /tmp/x/chrome-headless-shell-linux64/. /out/
-rm -f /out/ABOUT /out/LICENSE.headless_shell /out/rpm.deps
-echo "$v" > /out/VERSION"#;
-
-fn chrome(cmd: ChromeCmd) -> Result<i32> {
-    match cmd {
-        ChromeCmd::Install { version } => {
-            let home = docker::chrome_home();
-            if home.is_symlink() {
-                #[cfg(unix)]
-                std::fs::remove_file(&home)?;
-                #[cfg(windows)]
-                std::fs::remove_dir(&home)?;
-            }
-            std::fs::create_dir_all(&home)?;
-            let mut spec = Spec { no_chrome: true, mounts: vec![(home.clone(), "/out".into())], ..Default::default() };
-            spec.args = vec!["env".into(), format!("VT_VER={}", version.unwrap_or_default()), "sh".into(), "-c".into(), CHROME_INSTALL.into()];
-            let code = spec.run()?;
-            if code == 0 {
-                #[cfg(windows)]
-                if docker::chrome_pointer().exists() { std::fs::remove_file(docker::chrome_pointer())?; }
-                println!("{}", home.display());
-            }
-            Ok(code)
-        }
-        ChromeCmd::Use { dir } => {
-            let target = std::fs::canonicalize(&dir).with_context(|| format!("нет каталога {dir}"))?;
-            if !target.join("chrome-headless-shell").exists() { bail!("{} не содержит chrome-headless-shell", target.display()); }
-            let home = docker::chrome_home();
-            std::fs::create_dir_all(home.parent().unwrap())?;
-            #[cfg(unix)]
-            {
-                if home.is_symlink() { std::fs::remove_file(&home)?; } else if home.exists() { bail!("{} уже существует и это не симлинк", home.display()); }
-                std::os::unix::fs::symlink(&target, &home)?;
-                println!("{} -> {}", home.display(), target.display());
-            }
-            #[cfg(windows)]
-            {
-                let pointer = docker::chrome_pointer();
-                std::fs::write(&pointer, platform::docker_path(&target))?;
-                println!("{} -> {}", pointer.display(), target.display());
-            }
-            Ok(0)
-        }
-        ChromeCmd::Path => {
-            let (d, src) = docker::chrome_dir()?;
-            println!("{} ({src})", d.display());
-            Ok(0)
-        }
-    }
 }
 
 fn run() -> Result<i32> {
@@ -319,7 +240,10 @@ fn run() -> Result<i32> {
         Cmd::Setup(a) => setup::run(a),
         Cmd::Mcp(a) => docker::mcp(a),
         Cmd::Build => { docker::build()?; println!("{}", docker::tag()); Ok(0) }
-        Cmd::Chrome { cmd } => chrome(cmd),
+        Cmd::Chrome { .. } => {
+            eprintln!("vt: `vt chrome` больше не нужна — chrome-headless-shell вшит в образ (старый кэш уберёт `vt gc`)");
+            Ok(0)
+        }
         Cmd::Serve { cmd } => match cmd {
             ServeCmd::Start => { docker::serve_start()?; println!("vt-server запущен: команды съёмки идут через него (VT_NO_SERVE=1 — отключить)"); Ok(0) }
             ServeCmd::Stop => { docker::serve_stop(); println!("vt-server остановлен"); Ok(0) }

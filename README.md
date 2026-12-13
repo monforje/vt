@@ -22,13 +22,12 @@
 Install Docker, download the archive for your OS from [GitHub Releases](https://github.com/monforje/vt/releases), and put the extracted `vt` (or `vt.exe`) on `PATH`. Follow the install guide for [Nix](docs/guides/nix.md), [Windows](docs/guides/windows.md), [macOS](docs/guides/macos.md), or [Debian / Ubuntu](docs/guides/debian.md). See [Platforms](#platforms) for target names and runtime requirements.
 
 ```bash
-vt chrome install                    # Downloads Linux amd64 Chrome Headless Shell
-vt doctor                            # Checks Docker, the image, and Chrome
+vt doctor                            # Checks Docker and the image (Chrome is bundled in it)
 vt snap http://localhost:3000        # Text snapshot of your running app
 vt shot http://localhost:3000        # Screenshot; prints the artifact path
 ```
 
-`vt` builds its Docker image as needed. No system Chrome, Node.js, or Playwright installation is required. The same commands work from a terminal, a script, or an agent with shell access.
+`vt` builds its Docker image as needed. Chrome Headless Shell ships inside the image, so there is nothing else to install: no system Chrome, Node.js, Playwright or `vt chrome install`. The same commands work from a terminal, a script, or an agent with shell access.
 
 ## Agent Setup
 
@@ -56,7 +55,7 @@ For client-specific skill directories, use `vt setup --agent claude`, `--agent a
 The CLI is built natively for each release target, but the browser container is **`linux/amd64`** on every platform. Releases include `SHA256SUMS`. For an unreleased revision, the Release workflow also produces a `vt-release-bundle` artifact. The preview targets have CI builds; see the [platform notes and Docker Desktop smoke tests](docs/next-updates/cross-platform_closed.md) for host validation.
 
 - **Networking:** Linux uses host networking. On macOS/Windows, Docker Desktop uses bridge networking. `vt` rewrites loopback addresses in direct capture URLs (including `goto` and `wait_http`) and in `BASE_URL` for `vt pw` / `vt k6`. Use `host.docker.internal` explicitly for MCP, hardcoded test URLs, and app redirects or requests that must reach the host.
-- **Files:** On Windows, `.vt/latest` is a text pointer, not a symlink. Use `run_dir` or the artifact paths from the output; `vt diff-run A latest` still works. For `vt serve`, keep the project under your home directory and make the project and Chrome cache accessible to Docker Desktop.
+- **Files:** On Windows, `.vt/latest` is a text pointer, not a symlink. Use `run_dir` or the artifact paths from the output; `vt diff-run A latest` still works. For `vt serve`, keep the project under your home directory and make the project accessible to Docker Desktop.
 
 ## What You Can Test
 
@@ -114,19 +113,19 @@ flowchart LR
 flowchart TB
     Agent["AI Agent<br/>(Claude / Antigravity / Codex / Cursor / OpenCode)"]
     CLI["vt CLI (Native Rust binary)<br/>Embedded Dockerfile, .cts, idle-wrap.cjs, SKILL.md"]
-    Cache["~/.cache/vibe-harness/<br/>chrome-headless-shell + slot locks"]
-    Docker["Docker Container (vibe-harness/vt)<br/>Node 24 · Playwright · Lighthouse · axe-core · k6 · chrome-devtools-mcp"]
+    Cache["~/.cache/vibe-harness/<br/>build and slot locks"]
+    Docker["Docker Container (vibe-harness/vt)<br/>Node 24 · Playwright · Chrome Headless Shell · Lighthouse · axe-core · k6 · chrome-devtools-mcp"]
     App["Target Web App<br/>(localhost / *.localhost / VPN / Docker network)"]
 
     Agent -->|"CLI commands or stdio MCP"| CLI
-    CLI -->|"Mounts /opt/chrome:ro; project mount for CLI jobs only"| Docker
-    Cache -->|"Mounted read-only"| Docker
+    CLI -->|"Project mount for CLI jobs only"| Docker
+    Cache -.->|"Parallel job limit"| CLI
     Docker -->|"host network / Docker Desktop bridge"| App
 ```
 
 ### Powered by Battle-Tested Engines (Inside Docker)
 
-- **Playwright** `1.65.0` & `@playwright/test`
+- **Playwright** `1.65.0` & `@playwright/test`, with its matching **Chrome Headless Shell** baked into the image
 - **Lighthouse** `13.6.0`
 - **chrome-devtools-mcp** `1.12.0` (runs directly by default; optional idle shutdown)
 - **k6** `2.3.0` (with browser module)

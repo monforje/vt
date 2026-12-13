@@ -27,12 +27,11 @@ Check the hash against the matching entry in `SHA256SUMS`, then install the pack
 ```bash
 sudo apt install ./vt_0.2.0_amd64.deb
 vt --version
-vt chrome install
 vt doctor
 vt shot http://localhost:3000  # Replace with the URL of your running app
 ```
 
-Run `vt` as your regular user, not via `sudo`, so Chrome and run artifacts stay under your account. On Linux, `vt` uses Docker host networking, so direct `localhost` checks reach your running app.
+Run `vt` as your regular user, not via `sudo`, so run artifacts stay under your account. On Linux, `vt` uses Docker host networking, so direct `localhost` checks reach your running app.
 
 ## 3. Connect an agent (optional)
 

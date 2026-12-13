@@ -21,7 +21,7 @@ $id = [guid]::NewGuid().ToString('N').Substring(0, 10)
 $root = Join-Path $env:USERPROFILE "vt smoke.$id"
 $project = Join-Path $root 'project with spaces'
 $site = "vt-platform-smoke-$id"
-$variables = 'DOCKER_CONFIG', 'USERPROFILE', 'VT_REPO', 'VT_NO_CONFIG', 'VT_PORT', 'VT_CHROME_DIR', 'VT_NO_SERVE'
+$variables = 'DOCKER_CONFIG', 'USERPROFILE', 'VT_REPO', 'VT_NO_CONFIG', 'VT_PORT', 'VT_NO_SERVE'
 $saved = @{}
 foreach ($name in $variables) { $saved[$name] = [Environment]::GetEnvironmentVariable($name) }
 New-Item -ItemType Directory -Path $project | Out-Null
@@ -33,7 +33,7 @@ try {
     $env:VT_REPO = "vt-platform-smoke/$id"
     $env:VT_NO_CONFIG = '1'
     $env:VT_PORT = '19333'
-    Remove-Item Env:VT_CHROME_DIR, Env:VT_NO_SERVE -ErrorAction SilentlyContinue
+    Remove-Item Env:VT_NO_SERVE -ErrorAction SilentlyContinue
     Write-Host "Артефакты: $project"
 
     Invoke-Docker run -d --name $site -p '127.0.0.1::80' nginx:alpine | Out-Null
@@ -51,10 +51,8 @@ try {
     }
     if (-not $ready) { throw "Тестовый сайт не ответил: $url" }
 
-    Invoke-Vt chrome install
-    Invoke-Vt chrome use (Join-Path $root '.cache/vibe-harness/chrome-headless-shell')
     $doctor = Invoke-Vt doctor --json | Tee-Object -FilePath doctor.json | ConvertFrom-Json
-    if (-not $doctor.ok -or $doctor.chrome.source -ne 'chrome use') { throw 'Проверка doctor / chrome use не прошла.' }
+    if (-not $doctor.ok -or -not $doctor.chrome.bundled) { throw 'Проверка doctor не прошла.' }
 
     $env:VT_NO_SERVE = '1'
     $cold = Invoke-Vt shot $url --run-name cold --json | Tee-Object -FilePath cold.json | ConvertFrom-Json

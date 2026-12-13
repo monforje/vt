@@ -33,7 +33,6 @@ mkdir -p "$HOME/.local/bin"
 tar -xzf "$archive" -C "$HOME/.local/bin" vt
 export PATH="$HOME/.local/bin:$PATH"
 vt --version
-vt chrome install
 vt doctor
 vt shot http://localhost:3000  # Replace with the URL of your running app
 ```
@@ -44,4 +43,4 @@ Add the `PATH` entry to your shell configuration for future sessions; make sure 
 
 From the project root, run `vt setup --agent agents --project`. See [Agent Setup](../../README.md#agent-setup) for other install locations.
 
-`vt shot` handles direct localhost URLs automatically; use `host.docker.internal` for DevTools MCP, hardcoded test URLs, and app redirects or requests that must reach the host. For `vt serve`, keep your project under your home directory and allow Docker Desktop to access it and the Chrome cache. See the [macOS smoke test](../next-updates/cross-platform_closed.md#smoke-тест-docker-desktop) for a fuller runtime check.
+`vt shot` handles direct localhost URLs automatically; use `host.docker.internal` for DevTools MCP, hardcoded test URLs, and app redirects or requests that must reach the host. For `vt serve`, keep your project under your home directory and allow Docker Desktop to access it. See the [macOS smoke test](../next-updates/cross-platform_closed.md#smoke-тест-docker-desktop) for a fuller runtime check.

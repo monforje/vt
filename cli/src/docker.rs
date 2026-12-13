@@ -33,50 +33,8 @@ pub fn hash() -> String {
 pub fn tag() -> String { format!("{}:{}", repo(), hash()) }
 pub fn latest() -> String { format!("{}:latest", repo()) }
 
-/// Chrome for Testing и k6 пока поставляются для Linux amd64.
+/// chrome-headless-shell и k6 поставляются только для Linux amd64.
 const PLATFORM: &str = "linux/amd64";
-
-pub fn chrome_home() -> PathBuf {
-    home().join(".cache/vibe-harness/chrome-headless-shell")
-}
-
-#[cfg(windows)]
-pub fn chrome_pointer() -> PathBuf { chrome_home().with_extension("path") }
-
-fn has_bin(dir: &std::path::Path) -> bool {
-    dir.join("chrome-headless-shell").exists()
-}
-
-/// Порядок: $VT_CHROME_DIR → указатель Windows / кэш → PATH.
-pub fn chrome_dir() -> Result<(PathBuf, &'static str)> {
-    if let Some(v) = std::env::var_os("VT_CHROME_DIR") {
-        let p = PathBuf::from(v);
-        if has_bin(&p) {
-            return Ok((p, "VT_CHROME_DIR"));
-        }
-        return Err(infra(format!("VT_CHROME_DIR={} не содержит chrome-headless-shell", p.display())));
-    }
-    #[cfg(windows)]
-    if chrome_pointer().is_file() {
-        let p = PathBuf::from(std::fs::read_to_string(chrome_pointer())?);
-        if has_bin(&p) { return Ok((p, "chrome use")); }
-        return Err(infra(format!("{} не содержит chrome-headless-shell: vt chrome use <dir> или vt chrome install", p.display())));
-    }
-    if has_bin(&chrome_home()) {
-        return Ok((chrome_home(), "cache"));
-    }
-    if let Some(path) = std::env::var_os("PATH") {
-        for d in std::env::split_paths(&path) {
-            let bin = d.join("chrome-headless-shell");
-            if bin.exists() {
-                if let Some(parent) = std::fs::canonicalize(&bin)?.parent() {
-                    return Ok((parent.to_path_buf(), "PATH"));
-                }
-            }
-        }
-    }
-    Err(infra("chrome-headless-shell не найден: выполните `vt chrome install` (или `vt chrome use <dir>`, или задайте VT_CHROME_DIR)"))
-}
 
 /// Docker Desktop уже предоставляет DNS-имя host.docker.internal в bridge-сети.
 fn runtime_args() -> Result<Vec<String>> {
@@ -236,6 +194,14 @@ pub fn build() -> Result<()> {
     build_inner()
 }
 
+/// Версия chrome-headless-shell, вшитого в образ (записывается при сборке).
+pub fn chrome_version() -> Option<String> {
+    let o = docker().args(["run", "--rm", "--platform", PLATFORM, "--entrypoint", "cat", &tag(), "/opt/chrome/VERSION"])
+        .stderr(Stdio::null()).output().ok()?;
+    let v = String::from_utf8_lossy(&o.stdout).trim().to_string();
+    (o.status.success() && !v.is_empty()).then_some(v)
+}
+
 pub fn ensure_image() -> Result<()> {
     if !image_exists(&tag()) {
         let up = docker().args(["info", "--format", "{{.ServerVersion}}"]).stdout(Stdio::null()).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false);
@@ -249,9 +215,6 @@ pub fn ensure_image() -> Result<()> {
 /// Параметры запуска контейнера.
 #[derive(Default)]
 pub struct Spec {
-    pub interactive: bool,
-    pub no_chrome: bool,
-    pub mounts: Vec<(PathBuf, String)>,
     /// Имена переменных окружения, пробрасываемых в контейнер (`-e NAME`: значение не попадает в argv)
     pub env: Vec<String>,
     pub args: Vec<String>,
@@ -276,21 +239,12 @@ impl Spec {
             "--label".into(), format!("vt.owner={}", std::process::id()),
             "--label".into(), format!("vt.pidns={}", platform::pid_scope().unwrap_or_default()),
             "--label".into(), format!("vt.cwd={}", crate::util::cwd().display())];
-        if self.interactive {
-            a.push("-i".into());
-        } else if tty && std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
+        if tty && std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
             a.push("-t".into());
         }
         a.extend(runtime_args()?);
         a.extend(limits());
         a.extend(["--mount".into(), bind_arg(&crate::util::cwd(), "/work", false)?, "-w".into(), "/work".into()]);
-        if !self.no_chrome {
-            let (dir, _) = chrome_dir()?;
-            a.extend(["--mount".into(), bind_arg(&dir, "/opt/chrome", true)?]);
-        }
-        for (source, target) in &self.mounts {
-            a.extend(["--mount".into(), bind_arg(source, target, false)?]);
-        }
         for n in &self.env {
             a.extend(["-e".into(), n.clone()]);
         }
@@ -305,11 +259,10 @@ impl Spec {
         Ok(a)
     }
 
-    fn prepare(&self) -> Result<Option<slots::Slot>> {
+    fn prepare(&self) -> Result<slots::Slot> {
         ensure_image()?;
-        if self.no_chrome { return Ok(None); }
         reap_orphans();
-        Ok(Some(slots::acquire()?))
+        slots::acquire()
     }
 
     fn launch(&self, tty: bool, pipe: bool) -> Result<Out> {
@@ -379,7 +332,6 @@ pub fn serve_status() -> Option<String> {
 
 pub fn serve_start() -> Result<()> {
     ensure_image()?;
-    let (chrome, _) = chrome_dir()?;
     serve_stop();
     let root = serve_root();
     let mem = std::env::var("VT_SERVE_MEMORY").unwrap_or_else(|_| "4g".into());
@@ -391,8 +343,7 @@ pub fn serve_start() -> Result<()> {
             "-e", &format!("VT_PORT={}", serve_port()),
             "-e", &format!("VT_IDLE_MIN={}", slots::env_num("VT_IDLE_MIN", 30)),
             "-e", &format!("VT_RECYCLE_JOBS={}", slots::env_num("VT_RECYCLE_JOBS", 50)),
-            "--mount", &bind_arg(&root, &serve_mount_target(&root), false)?,
-            "--mount", &bind_arg(&chrome, "/opt/chrome", true)?, &tag(),
+            "--mount", &bind_arg(&root, &serve_mount_target(&root), false)?, &tag(),
             "node", "/usr/local/lib/vt/server.cts"])
         .stdout(Stdio::null()).status().context("не удалось запустить docker")?;
     if !st.success() { return Err(infra("не удалось запустить vt-server")); }
@@ -500,7 +451,6 @@ fn mcp_env_seconds(name: &str, default: u32, allow_zero: bool) -> Result<u32> {
 pub fn mcp(a: McpArgs) -> Result<i32> {
     let idle = mcp_env_seconds("VT_MCP_IDLE_SEC", 0, true)?;
     let pending = mcp_env_seconds("VT_MCP_PENDING_SEC", 300, false)?;
-    let (chrome, _) = chrome_dir()?;
     ensure_image()?;
     if interrupted() { return Err(err(130, "запуск MCP прерван")); }
     let mem = std::env::var("VT_MCP_MEMORY").unwrap_or_else(|_| "2g".into());
@@ -517,7 +467,6 @@ pub fn mcp(a: McpArgs) -> Result<i32> {
         "--label", &format!("vt.owner={pid}"),
         "--label", &format!("vt.pidns={}", platform::pid_scope().unwrap_or_default()),
         "--label", &format!("vt.cwd={}", crate::util::cwd().display()),
-        "--mount", &bind_arg(&chrome, "/opt/chrome", true)?,
         // Версия управляется Dockerfile, а в эфемерном контейнере кэш проверки всё равно пропадает.
         "-e", "CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS=1",
     ]);
