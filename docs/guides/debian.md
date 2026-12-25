@@ -16,16 +16,16 @@ Run `docker version` as your regular user. If Docker reports a socket permission
 
 ## 2. Install and check `vt`
 
-Download `vt_0.2.0_amd64.deb` and `SHA256SUMS` from [Releases](https://github.com/monforje/vt/releases). From the download directory (adjust the filename for a different release):
+Download `vt_0.3.0_amd64.deb` and `SHA256SUMS` from [Releases](https://github.com/monforje/vt/releases). From the download directory (adjust the filename for a different release):
 
 ```bash
-sha256sum vt_0.2.0_amd64.deb
+sha256sum vt_0.3.0_amd64.deb
 ```
 
 Check the hash against the matching entry in `SHA256SUMS`, then install the package:
 
 ```bash
-sudo apt install ./vt_0.2.0_amd64.deb
+sudo apt install ./vt_0.3.0_amd64.deb
 vt --version
 vt chrome install
 vt doctor

@@ -54,7 +54,7 @@ From the project root, install the [vt skill](skills/vt/SKILL.md) for Codex, Ope
 vt setup --agent agents --project
 ```
 
-This writes `.agents/skills/vt/SKILL.md`. Omit `--project` for a user install in `~/.agents/skills`. The agent needs `vt` on its `PATH` and permission to run Docker. Screenshots, checks, and browser flows work without MCP.
+This writes `.agents/skills/vt/SKILL.md` and the linked files in `references/`. Omit `--project` for a user install in `~/.agents/skills`. The agent needs `vt` on its `PATH` and permission to run Docker. Screenshots, checks, and browser flows work without MCP.
 
 Try this prompt with your agent.
 
@@ -89,7 +89,11 @@ vt grid http://localhost:3000 --viewports 375x667,1440x900 --themes light,dark
 | Catch regressions | `vt check URL --name home` | Creates a baseline on the first run, then reports pixel differences and changed regions |
 | Compare runs | `vt diff-run A latest` | Matched frames, new failed requests, and console errors |
 | Replay a journey | `vt flow steps.yaml` | YAML or JSON steps for navigation, input, clicks, waits, and screenshots |
+| Resume a flow | `vt session start draft` · `vt flow steps.yaml --session draft` | Keep the tab open for inspection and explicit continuation |
+| Review results | `vt last --error` · `vt inspect ID --steps 5` | Failure details or the last five steps of a specific run |
 | Make a guide | `vt guide steps.yaml -o guide.pdf` | PDF or HTML walkthrough with highlighted targets and captions |
+| Rebuild a guide | `vt guide build layout.yaml --from-run ID -o guide.html` | Use [saved frames and markers](skills/vt/references/guide.md) without replaying the flow |
+| Crop saved frames | `vt img batch crops.yaml` | Extract multiple regions in image pixels |
 | Audit performance | `vt lh URL --min 90` | Lighthouse scores and screenshot |
 | Test under load | `vt k6 run script.js` | HTTP and browser performance scenarios |
 | Run a test suite | `vt pw test` | Playwright tests in the container |
@@ -117,9 +121,11 @@ vt check /checkout --name checkout
 <details>
 <summary>Authentication, repeatable checks, and troubleshooting</summary>
 
-- **Sign in once.** Configure an auth profile in `vt.yaml`. Use `vt login app` to save a session and `--auth app` to reuse it. With credentials available, vt can sign in again and retry. Captures only overwrite the stored session with `--save-auth`.
+- **Sign in once.** Configure an auth profile in `vt.yaml`. Use `vt login app` to save a session and `--auth app` to reuse it. A failed preflight can refresh the login before a flow starts. Once steps have run, vt leaves recovery to you. Use [actors](skills/vt/references/auth.md) to switch between isolated profiles in one flow. Captures only overwrite the stored session with `--save-auth`.
 - **Scope checks.** Use `lint.ignore` for known noise. Pair scoped lint with `vt flow .vt/ui-smoke.yaml --strict` and record your project commands in `AGENTS.md`. Use `vt validate` and `vt schema` to check configs, flows, and manifests.
-- **Diagnose failed steps.** `click` and `wait_for` report ambiguous matches and support zero-based `nth` and text with non-breaking spaces. Click diagnostics can identify the element that intercepted a click. `visible_on_page` prioritizes the active dialog and `main`. `vt snap` flags inner scrolling containers.
+- **Choose one element.** Single-target actions and assertions require a unique match or an explicit zero-based `nth`. Check `failed.candidates` for suggested selectors. `expect_text` searches visible content and visible field values by default. Use `exact: true` for a full match.
+- **Recover a flow.** Inspect the current tab with `vt session snap draft`. Check the server state before repeating a write, especially if `operations` reports `unknown`. Resume with `vt flow steps.yaml --session draft --from-step 10` and finish with `vt session stop draft`. Step numbers start at 1. Live sessions require `vt serve` and a project under your home directory.
+- **Keep results together.** Use `vt flow steps.yaml --agent --group checkout` for a brief JSON result and `vt runs --group checkout` for history. Preview cleanup with `vt gc --group checkout --dry-run`. Omitting `--dry-run` removes all completed runs in that group by default.
 - **Reuse the browser.** Use `vt serve` for a warm browser, `vt ps` to inspect jobs, and `vt gc` to clean up old runs and orphaned containers. Browser jobs have concurrency and resource limits.
 
 </details>

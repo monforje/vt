@@ -15,10 +15,10 @@ The second command should print `linux`.
 
 ## 2. Install and check `vt`
 
-Download `vt-0.2.0-x86_64-pc-windows-msvc.zip` and `SHA256SUMS` from [Releases](https://github.com/monforje/vt/releases). Use the matching filename if you choose a different version. In PowerShell, from the download directory:
+Download `vt-0.3.0-x86_64-pc-windows-msvc.zip` and `SHA256SUMS` from [Releases](https://github.com/monforje/vt/releases). Use the matching filename if you choose a different version. In PowerShell, from the download directory:
 
 ```powershell
-$archive = 'vt-0.2.0-x86_64-pc-windows-msvc.zip'
+$archive = 'vt-0.3.0-x86_64-pc-windows-msvc.zip'
 (Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash
 ```
 

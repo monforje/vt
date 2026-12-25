@@ -21,14 +21,14 @@ docker version
 ## 2. Install and check `vt`
 
 ```bash
-nix profile install github:monforje/vt/v0.2.0
+nix profile install github:monforje/vt/v0.3.0
 vt --version
 vt chrome install
 vt doctor
 vt shot http://localhost:3000  # Replace with the URL of your running app
 ```
 
-Make sure your Nix profile's `bin` directory is on `PATH` if `vt` is not found. To try the same version without installing it, run `nix run github:monforje/vt/v0.2.0 -- --version`. Replace the tag to select a different release.
+Make sure your Nix profile's `bin` directory is on `PATH` if `vt` is not found. To try the same version without installing it, run `nix run github:monforje/vt/v0.3.0 -- --version`. Replace the tag to select a different release.
 
 ## 3. Connect an agent (optional)
 

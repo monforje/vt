@@ -14,15 +14,15 @@ docker run --rm --platform linux/amd64 alpine uname -m
 
 Use `uname -m` to pick the archive from [Releases](https://github.com/monforje/vt/releases):
 
-| Mac | Archive for v0.2.0 |
+| Mac | Archive for v0.3.0 |
 |---|---|
-| Apple Silicon (`arm64`) | `vt-0.2.0-aarch64-apple-darwin.tar.gz` |
-| Intel (`x86_64`) | `vt-0.2.0-x86_64-apple-darwin.tar.gz` |
+| Apple Silicon (`arm64`) | `vt-0.3.0-aarch64-apple-darwin.tar.gz` |
+| Intel (`x86_64`) | `vt-0.3.0-x86_64-apple-darwin.tar.gz` |
 
 If your shell is running under Rosetta on an Apple Silicon Mac, choose the Apple Silicon archive anyway. Download `SHA256SUMS` with the archive. From the download directory (adjust `archive` for the target and version you downloaded):
 
 ```bash
-archive=vt-0.2.0-aarch64-apple-darwin.tar.gz
+archive=vt-0.3.0-aarch64-apple-darwin.tar.gz
 shasum -a 256 "$archive"
 ```
 
