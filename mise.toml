@@ -28,6 +28,10 @@ description = "Приёмка vt: раздел 10 docs/reviews/review-2026-11-18
 depends = ["up"]
 run = "test/accept.sh"
 
+[tasks."test:tendo"]
+description = "Локальная приёмка flow на трёх ролях, восстановление, диагностика и сборка руководства"
+run = "bash test/tendo/exam.sh"
+
 [tasks."test:idle-wrap"]
 description = "idle-wrap MCP: учёт запросов по id, отмена, истечение и EOF (без браузера)"
 run = "test/idle-wrap-test.sh"

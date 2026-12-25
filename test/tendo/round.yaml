@@ -1,0 +1,46 @@
+timeout: 1600
+actors:
+  specialist: {auth: staff}
+  alpha: {auth: alpha}
+  beta: {auth: beta}
+vars: {send: '#send', beta: '0'}
+steps:
+  - actor: specialist
+  - goto: round
+  - expect_text: {selector: '#user', text: staff, exact: true}
+  - fill: {selector: 'tr:has-text("Корпус 2"):has-text("Штукатурка") input', value: '475'}
+  - click: '#draft'
+    destructive: true
+  - upload: {selector: '#file', file: rates.csv}
+  - fill: {selector: '#comment', value: Черновик}
+  - click: '#preview'
+  - expect_visible: 'dialog[open]'
+  - click: '{{send}}'
+    destructive: true
+  - expect_text: {selector: output, text: Отправлено, exact: true}
+    name: Видимое подтверждение
+  - expect_value: {selector: 'tr:has-text("Корпус 1") input', value: '100'}
+    name: Соседняя цена
+  - expect_value: {selector: 'tr:has-text("Корпус 2") input', value: '475'}
+  - actor: alpha
+  - goto: inbox
+  - expect_text: {selector: '#user', text: alpha, exact: true}
+  - expect_text: {selector: '#store', text: alpha, exact: true}
+  - expect_text: {selector: '#count', text: '1', exact: true}
+    name: Одно приглашение
+  - expect_text: {selector: '#mail', text: '1', exact: true}
+  - expect_text: Новый раунд
+  - actor: beta
+  - goto: inbox
+  - expect_text: {selector: '#user', text: beta, exact: true}
+  - expect_text: {selector: '#store', text: beta, exact: true}
+  - expect_text: {selector: '#mail', text: '{{beta}}', exact: true}
+    name: Адресат письма
+  - expect_text: {selector: '#count', text: '{{beta}}', exact: true}
+  - actor: specialist
+  - expect_text: {selector: '#store', text: staff, exact: true}
+  - expect_value: {selector: '#comment', value: Черновик}
+  - goto: round
+  - expect_text: {selector: '#user', text: staff, exact: true}
+  - expect_value: {selector: '#r1', value: '100'}
+  - expect_value: {selector: '#r2', value: '475'}

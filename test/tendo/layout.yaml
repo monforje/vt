@@ -1,0 +1,12 @@
+title: Уведомления о раунде
+pages:
+  - role: Специалист
+    title: Отправка
+    warning: Проверьте получателя.
+    shots:
+      - {file: dialog.png, caption: '1. Введите комментарий. 2. Отправьте приглашение.', markers: [comment, launch]}
+      - {file: crop.png, caption: Сверьте список получателей.}
+  - role: Контрагент
+    title: Приглашение
+    shots:
+      - {file: view.png, caption: Проверьте адресата., markers: [recipients]}

@@ -1,0 +1,19 @@
+viewport: 640x400
+steps:
+  - script: |
+      await page.setContent(`
+        <style>*{box-sizing:border-box;margin:0;border:0}
+        body{height:1800px}
+        dialog{position:absolute;left:100px;top:600px;width:320px;height:200px;background:#f3f6fa;padding:0}
+        button,input,ul{position:absolute;left:30px;width:160px;height:30px}
+        button{top:120px;background:#104234;color:white}
+        input{top:30px}ul{top:75px;padding:0;list-style:none}</style>
+        <dialog open><input value="Комментарий"><ul><li>Альфа</li></ul><button>Отправить</button></dialog>`)
+      await page.evaluate(() => scrollTo(0,500))
+  - shot:
+      out: view.png
+      anchors: &targets {launch: button, comment: input, recipients: ul, missing: '#missing'}
+  - shot: {out: dialog.png, selector: dialog, anchors: *targets}
+  - shot: {out: crop.png, crop_around: dialog, pad: 15, anchors: *targets}
+  - shot: {out: full.png, full: true, anchors: *targets}
+  - shot: {out: framed.png, highlight: [button], anchors: *targets}

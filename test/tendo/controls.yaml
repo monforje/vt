@@ -1,0 +1,62 @@
+timeout: 650
+steps:
+  - script: |
+      await page.setContent(`
+        <main>
+          <div style="display:none">Отправлено</div><div>Отправлено</div>
+          <div style="opacity:0">Невидимая строка</div>
+          <input class="field" value="100"><input class="field" value="200">
+          <input type=password value="never-log-this">
+          <p>С&nbsp;НДС&#8239;22 %</p>
+          <select><option>A</option><option>B</option></select>
+          <select><option>C</option><option>D</option></select>
+          <input type=checkbox><input type=checkbox>
+          <button>Отмена</button><button>Отмена</button>
+          <button>Отмена</button><button>Отмена</button>
+          <dialog aria-label="Старый"><button>Отмена</button></dialog>
+          <dialog open aria-label="Новый раунд"><button>Отмена</button></dialog>
+        </main>`)
+  - expect_text: {text: 'С НДС 22 %', selector: main, exact: true}
+  - expect_text: {text: Отправлено, exact: true}
+  - expect_text: {text: НДС, selector: p}
+  - expect_text: {text: '200', selector: '.field', nth: 1, exact: true}
+  - expect_text: {text: Невидимая строка, timeout: 120}
+    soft: true
+  - expect_text: {text: НДС, exact: true, timeout: 120}
+    soft: true
+  - expect_text: {text: 'D', selector: 'select', nth: 1, timeout: 120}
+    soft: true
+  - expect_text: {text: Невидимая строка, visible: false}
+  - select: {selector: select, value: B}
+    soft: true
+  - check: '[type=checkbox]'
+    soft: true
+  - uncheck: '[type=checkbox]'
+    soft: true
+  - type: {selector: '.field', text: X}
+    soft: true
+  - hover: button
+    soft: true
+  - dblclick: button
+    soft: true
+  - shot: {selector: '.field'}
+    soft: true
+  - snap: {selector: '.field'}
+    soft: true
+  - fill: {selector: '.field', nth: 2, value: '600'}
+    soft: true
+  - expect_value: {selector: '.field', nth: 0, value: '100'}
+  - expect_value: {selector: '.field', nth: 1, value: '200'}
+  - select: {selector: select, nth: 1, value: D}
+  - expect_value: {selector: select, nth: 0, value: A}
+  - expect_value: {selector: select, nth: 1, value: D}
+  - check: {selector: '[type=checkbox]', nth: 1}
+  - eval: {script: 'Array.from(document.querySelectorAll("[type=checkbox]"), e=>e.checked)', expect: [false,true]}
+  - uncheck: {selector: '[type=checkbox]', nth: 1}
+  - press: {selector: '.field', nth: 1, key: End}
+  - type: {selector: '.field', nth: 1, text: X}
+  - expect_value: {selector: '.field', nth: 1, value: 200X}
+  - hover: {selector: button, nth: 0}
+  - dblclick: {selector: button, nth: 0}
+  - shot: {selector: '.field', nth: 1, out: field.png}
+  - click: 'text="Отмена"'
