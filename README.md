@@ -1,156 +1,204 @@
-<div align="center">
+<h1 align="center">
+  <img src=".github/brand/banner.svg" width="100%" alt="vt — Give your agent eyes.">
+</h1>
 
-# `vt` — Visual Testing for Coding Agents
+<p align="center">
+  <strong>Visual testing for coding agents</strong><br>
+  Check layouts and compare screenshots from the CLI. Chrome runs in Docker.
+</p>
 
-**One CLI + Docker for screenshots, UI checks, and browser flows. Use it with Codex, OpenCode, Claude Code, or directly from the terminal.**
+<p align="center">
+  <a href="https://github.com/monforje/vt/releases/latest"><strong>Download vt</strong></a> &nbsp;·&nbsp;
+  <a href="#quick-start">Quick start</a> &nbsp;·&nbsp;
+  <a href="#agent-setup">Agent setup</a> &nbsp;·&nbsp;
+  <a href="#what-you-can-test">Commands</a> &nbsp;·&nbsp;
+  <a href="#platforms">Platforms</a>
+</p>
 
-[![Release](https://img.shields.io/github/v/release/monforje/vt?style=for-the-badge&logo=github&color=black)](https://github.com/monforje/vt/releases)
-[![CI](https://img.shields.io/github/actions/workflow/status/monforje/vt/ci.yml?style=for-the-badge&logo=githubactions&label=CI)](https://github.com/monforje/vt/actions/workflows/ci.yml)
-[![Rust](https://img.shields.io/badge/Rust-Static%20musl-orange?style=for-the-badge&logo=rust)](cli/Cargo.toml)
-[![Docker](https://img.shields.io/badge/Runtime-Docker-2496ED?style=for-the-badge&logo=docker&logoColor=white)](cli/docker/Dockerfile)
-[![MCP](https://img.shields.io/badge/MCP-Optional%20DevTools-6e56cf?style=for-the-badge)](.mcp.json)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow?style=for-the-badge)](LICENSE)
+## Catch an overlap at 360px
 
-[Quick Start](#quick-start) · [Agent Setup](#agent-setup) · [Platforms](#platforms) · [What You Can Test](#what-you-can-test) · [DevTools MCP](#live-devtools-sessions) · [Architecture](#how-it-works)
+> “I changed the checkout. Use `vt` to check it at mobile width, fix any overlapping buttons, and show me both screenshots.”
 
-</div>
+In this sample checkout, **Get tickets** covers the **+** button. `vt lint` identifies both controls (`#add` and `#buy`) and marks the overlap in the screenshot. After the CSS fix, the same check passes.
 
----
-
-## Quick Start
-
-Install Docker, download the archive for your OS from [GitHub Releases](https://github.com/monforje/vt/releases), and put the extracted `vt` (or `vt.exe`) on `PATH`. Follow the install guide for [Nix](docs/guides/nix.md), [Windows](docs/guides/windows.md), [macOS](docs/guides/macos.md), or [Debian / Ubuntu](docs/guides/debian.md). See [Platforms](#platforms) for target names and runtime requirements.
-
-```bash
-vt chrome install                    # Downloads Linux amd64 Chrome Headless Shell
-vt doctor                            # Checks Docker, the image, and Chrome
-vt snap http://localhost:3000        # Text snapshot of your running app
-vt shot http://localhost:3000        # Screenshot; prints the artifact path
-```
-
-`vt` builds its Docker image as needed. No system Chrome, Node.js, or Playwright installation is required. The same commands work from a terminal, a script, or an agent with shell access.
-
-## Agent Setup
-
-**Codex, OpenCode, and other clients that discover Agent Skills in `.agents/skills` can use the same skill.** No Claude Code plugin or MCP setup is required for screenshots, layout checks, or flows.
+<picture>
+  <source media="(max-width: 540px)" srcset=".github/brand/overlap-mobile.png">
+  <img src=".github/brand/overlap.png" width="100%" alt="At 360px the checkout button hides the quantity control and lint exits 1. After the fix both fit and lint exits 0.">
+</picture>
 
 ```bash
-vt setup --agent agents --project   # .agents/skills/vt/SKILL.md in this project
-vt setup --agent agents             # ~/.agents/skills/vt/SKILL.md for this user
+vt lint http://localhost:3000/checkout --viewport 360x800 --rules overlap
 ```
 
-Choose the project install to share the skill with the team, or the user install to keep it available across projects. The [skill](skills/vt/SKILL.md) tells the agent when to run `vt` and where to find the results; `vt` still needs to be on the agent's `PATH`, and the agent needs permission to run it with Docker. Try asking: “Check this page at mobile width with `vt` and show me the screenshot.”
+## Quick start
 
-For client-specific skill directories, use `vt setup --agent claude`, `--agent antigravity`, `--agent codex`, `--agent cursor`, or `--agent opencode`. Plain `vt setup` detects local agent directories; `vt setup --agent all` installs to all supported locations. The [Claude Code plugin](.claude-plugin/plugin.json) is another optional way to load the skill and connect DevTools.
+Install Docker and get the [latest release](https://github.com/monforje/vt/releases/latest) for your platform. Put the extracted `vt` or `vt.exe` on your `PATH`, or use a package from the guides below.
+
+[Debian / Ubuntu](docs/guides/debian.md) · [Nix](docs/guides/nix.md) · [macOS](docs/guides/macos.md) · [Windows](docs/guides/windows.md)
+
+Run these commands with your app running at `http://localhost:3000`, or substitute its URL.
+
+```bash
+vt chrome install                 # Download Chrome Headless Shell once
+vt snap http://localhost:3000     # Read the page as text
+vt shot http://localhost:3000     # Save a screenshot and print its path
+```
+
+The first browser command builds the Docker image. Run `vt doctor` to check Docker, the image, and Chrome. The container supplies Node.js and Playwright, so you can use the same CLI from a shell, a script, or an agent.
+
+## Agent setup
+
+From the project root, install the [vt skill](skills/vt/SKILL.md) for Codex, OpenCode, or another client that reads `.agents/skills`.
+
+```bash
+vt setup --agent agents --project
+```
+
+This writes `.agents/skills/vt/SKILL.md`. Omit `--project` for a user install in `~/.agents/skills`. The agent needs `vt` on its `PATH` and permission to run Docker. Screenshots, checks, and browser flows work without MCP.
+
+Try this prompt with your agent.
+
+> “Check the settings page at 375px and 1440px in both themes. Show me a grid and flag anything that gets cut off.”
+
+<details>
+<summary>Claude Code, Cursor, Antigravity, and other install locations</summary>
+
+Use `vt setup --agent claude`, or replace `claude` with `cursor`, `antigravity`, `codex`, or `opencode`. Plain `vt setup` detects local agent directories. Use `vt setup --agent all` to install to all supported locations.
+
+The [Claude Code plugin](.claude-plugin/plugin.json) can also load the skill and connect [Chrome DevTools MCP](#live-devtools-sessions).
+
+</details>
+
+## What you can test
+
+**Read the page first. Zoom in where it breaks.** Start with a text snapshot or layout report. If you need pixels, capture just the element that changed.
+
+```bash
+vt snap http://localhost:3000 --interactive
+vt lint http://localhost:3000 --selector main --no-shot
+vt shot http://localhost:3000 --selector main
+vt grid http://localhost:3000 --viewports 375x667,1440x900 --themes light,dark
+```
+
+| Goal | Command | Result |
+| --- | --- | --- |
+| Inspect the page | `vt snap URL` | Accessibility tree, interactive elements with `--interactive`, or selectors with `--dom` |
+| Find layout issues | `vt lint URL` | Overflow, clipping, overlaps, duplicate names, and contrast issues with annotated screenshots |
+| Check accessibility | `vt a11y URL --impact serious` | Automated axe-core audit with affected elements |
+| Compare screens | `vt grid URL` · `vt shot URL --matrix` | One grid or individual captures across viewports and themes in one login |
+| Catch regressions | `vt check URL --name home` | Creates a baseline on the first run, then reports pixel differences and changed regions |
+| Compare runs | `vt diff-run A latest` | Matched frames, new failed requests, and console errors |
+| Replay a journey | `vt flow steps.yaml` | YAML or JSON steps for navigation, input, clicks, waits, and screenshots |
+| Make a guide | `vt guide steps.yaml -o guide.pdf` | PDF or HTML walkthrough with highlighted targets and captions |
+| Audit performance | `vt lh URL --min 90` | Lighthouse scores and screenshot |
+| Test under load | `vt k6 run script.js` | HTTP and browser performance scenarios |
+| Run a test suite | `vt pw test` | Playwright tests in the container |
+| Debug interactively | `vt mcp` | Isolated Chrome DevTools session over stdio |
+
+## Project setup and run results
+
+Set a base URL in `vt.yaml` to use relative routes. Add viewport and theme defaults to reuse the same matrix across checks.
+
+```yaml
+base_url: http://localhost:3000
+defaults:
+  viewports: [375x667, 1440x900]
+  themes: [light, dark]
+```
+
+```bash
+vt shot /checkout --matrix
+vt lint /checkout --selector main --no-shot
+vt check /checkout --name checkout
+```
+
+**Every run leaves a trail.** Add `--json` to a browser command for a `vt/1` manifest with exit status, warnings, diagnostics, and artifact paths. Each run gets a directory under `.vt/runs/<id>/` with the manifest, frames, network and console logs, and failure artifacts when available.
+
+<details>
+<summary>Authentication, repeatable checks, and troubleshooting</summary>
+
+- **Sign in once.** Configure an auth profile in `vt.yaml`. Use `vt login app` to save a session and `--auth app` to reuse it. With credentials available, vt can sign in again and retry. Captures only overwrite the stored session with `--save-auth`.
+- **Scope checks.** Use `lint.ignore` for known noise. Pair scoped lint with `vt flow .vt/ui-smoke.yaml --strict` and record your project commands in `AGENTS.md`. Use `vt validate` and `vt schema` to check configs, flows, and manifests.
+- **Diagnose failed steps.** `click` and `wait_for` report ambiguous matches and support zero-based `nth` and text with non-breaking spaces. Click diagnostics can identify the element that intercepted a click. `visible_on_page` prioritizes the active dialog and `main`. `vt snap` flags inner scrolling containers.
+- **Reuse the browser.** Use `vt serve` for a warm browser, `vt ps` to inspect jobs, and `vt gc` to clean up old runs and orphaned containers. Browser jobs have concurrency and resource limits.
+
+</details>
 
 ## Platforms
 
-| Platform | Status | Release target / package |
-|---|---|---|
-| Linux x86_64 | **Ready** | `x86_64-unknown-linux-musl` (`.tar.gz`); Debian/Ubuntu also have an `amd64` `.deb` (`sudo apt install ./vt_VERSION_amd64.deb` (replace `VERSION`)) |
-| NixOS / Nix | **Ready on x86_64 Linux** | `nix profile install github:monforje/vt` |
-| Linux ARM64 | **Preview** | `aarch64-unknown-linux-musl` (`.tar.gz`); requires amd64 emulation via QEMU/binfmt |
-| macOS Intel / Apple Silicon | **Preview** | `x86_64-apple-darwin` / `aarch64-apple-darwin` (`.tar.gz`); Docker Desktop with Linux containers, plus amd64 emulation on Apple Silicon |
-| Windows x64 | **Preview** | `x86_64-pc-windows-msvc` (`.zip`); Docker Desktop with Linux containers, no Developer Mode required |
+| Platform | Status | Release target or package |
+| --- | --- | --- |
+| Linux x86_64 | **Ready** | `x86_64-unknown-linux-musl` · [Debian / Ubuntu](docs/guides/debian.md) also have an amd64 `.deb` |
+| [NixOS / Nix](docs/guides/nix.md) | **Ready on x86_64 Linux** | `nix profile install github:monforje/vt` |
+| Linux ARM64 | Preview | `aarch64-unknown-linux-musl` · requires amd64 emulation via QEMU/binfmt |
+| [macOS](docs/guides/macos.md) | Preview | `x86_64-apple-darwin` or `aarch64-apple-darwin` · amd64 emulation on Apple Silicon |
+| [Windows x64](docs/guides/windows.md) | Preview | `x86_64-pc-windows-msvc` · no Developer Mode required |
 
-The CLI is built natively for each release target, but the browser container is **`linux/amd64`** on every platform. Releases include `SHA256SUMS`. For an unreleased revision, the Release workflow also produces a `vt-release-bundle` artifact. The preview targets have CI builds; see the [platform notes and Docker Desktop smoke tests](docs/next-updates/cross-platform_closed.md) for host validation.
+The CLI runs natively. The browser container uses **Linux amd64** on all platforms. On macOS and Windows, use Docker Desktop with Linux containers. Releases include `SHA256SUMS` and archives in `.tar.gz` format (`.zip` on Windows). The Release workflow also produces a `vt-release-bundle` for unreleased revisions. See [platform notes and Docker Desktop smoke tests](docs/next-updates/cross-platform_closed.md) for preview coverage.
 
-- **Networking:** Linux uses host networking. On macOS/Windows, Docker Desktop uses bridge networking. `vt` rewrites loopback addresses in direct capture URLs (including `goto` and `wait_http`) and in `BASE_URL` for `vt pw` / `vt k6`. Use `host.docker.internal` explicitly for MCP, hardcoded test URLs, and app redirects or requests that must reach the host.
-- **Files:** On Windows, `.vt/latest` is a text pointer, not a symlink. Use `run_dir` or the artifact paths from the output; `vt diff-run A latest` still works. For `vt serve`, keep the project under your home directory and make the project and Chrome cache accessible to Docker Desktop.
+<details>
+<summary>Networking and file paths on Docker Desktop</summary>
 
-## What You Can Test
+Linux uses host networking. On macOS and Windows, Docker Desktop uses bridge networking. vt rewrites loopback addresses in direct capture URLs (including `goto` and `wait_http`) and in `BASE_URL` for `vt pw` and `vt k6`. Use `host.docker.internal` explicitly for MCP, hardcoded test URLs, and app redirects or requests that need to reach the host.
 
-`vt` is designed around a **cheap-first escalation ladder** — agents start with 100–500 token text checks and only spend image tokens when needed:
+On Windows, `.vt/latest` is a text pointer. Use `run_dir` or the artifact paths in the output. `vt diff-run A latest` still works. For `vt serve`, keep the project under your home directory and make the project and Chrome cache accessible to Docker Desktop.
 
-```mermaid
-flowchart LR
-    T1["1. Text & Lint<br/>~100-500 tokens<br/>vt snap / vt lint / vt a11y"]
-    T2["2. Targeted Visuals<br/>~300-1500 tokens<br/>vt shot --selector / vt grid"]
-    T3["3. Regression & Flows<br/>vt check / vt diff-run<br/>vt flow / vt guide"]
-    T4["4. Perf, Load & Debug<br/>vt lh / vt k6 / vt pw<br/>vt mcp (optional)"]
-    T1 --> T2 --> T3 --> T4
-```
-
-| Layer | Command | What It Checks / Produces |
-|---|---|---|
-| **Text & A11y Tree** | `vt snap URL [--interactive] [--dom]` | Compact accessibility tree or DOM selectors (~100–500 tokens) |
-| **Layout Linting** | `vt lint URL [--selector CSS] [--rules contrast,overlap]` | Overflow, clipping, overlaps, duplicate names, contrast (`exit 1` on fail) |
-| **WCAG Accessibility** | `vt a11y URL [--impact serious\|critical]` | Automated `axe-core` audit (`wcag2aa` etc.) |
-| **Screenshots & Matrix** | `vt shot URL --matrix` / `vt grid URL` | Full-page, element crops, or `viewports × themes` matrix in one auth pass |
-| **Visual Regression** | `vt check URL --name home` | Pixel diff against baselines + region bounding boxes |
-| **Run-to-Run Diff** | `vt diff-run <A> <B>` | Compares frames by name, new failed network requests, and console errors |
-| **Multi-Step Scenarios** | `vt flow steps.yaml [--auth app]` | YAML/JSON user journeys (`goto`, `fill`, `click`, `wait_for`, `shot`, plugins) |
-| **Auto-Generated Guides** | `vt guide steps.yaml -o guide.pdf` | Step-by-step PDF/HTML documentation with highlighted targets & captions |
-| **Lighthouse Audits** | `vt lh URL --min 90` | Performance, Accessibility, Best Practices, SEO scores + screenshot |
-| **Load & Browser Perf** | `vt k6 run script.js` | `k6` HTTP load tests & browser-level performance scenarios |
-| **Full Playwright** | `vt pw test` | Runs your existing Playwright test suite inside the container |
-| **Live Step Debugging** *(optional)* | `vt mcp` | `chrome-devtools-mcp` over stdio with an isolated browser and opt-in idle shutdown |
-
----
+</details>
 
 ## Live DevTools sessions
 
-`vt mcp` is an optional stdio server for interactive Chrome DevTools, not a requirement for `vt` commands. Register `vt` with the argument `mcp` in your client's MCP settings; the config format depends on the client. The Claude Code plugin comes with a [`.mcp.json`](.mcp.json) for this.
+Use `vt mcp` for interactive debugging and performance traces. Register the command `vt` with the argument `mcp` in your client's MCP settings. The [Claude Code configuration](.mcp.json) shows an example. CLI commands run independently and `vt serve` uses a separate browser.
 
-- Enable this MCP only in clients/projects that need interactive debugging or Chrome performance traces. CLI workflows do not use it, and `vt serve` keeps a separate browser.
-- `vt mcp` defaults to `--profile debug`: navigation, page actions, console, network and performance tracing, without the emulation or memory categories. Inline screenshots fit within **1280×1600**. Add `--full-size-screenshots` when exact pixels matter, or `--profile full` to restore the upstream tool catalog and uncapped screenshots.
-- The browser session stays alive while the MCP connection is open, so tabs, sign-in and manual traces survive pauses. To release it automatically, set `VT_MCP_IDLE_SEC` in the client’s MCP environment (`0` by default; try `300` for a disposable session). Idle shutdown **closes the connection**: reconnect for a new browser. With idle enabled, unanswered requests hold the session for up to `VT_MCP_PENDING_SEC` (default `300`). A running manual trace is not an unanswered request; leave idle disabled if you need to pause before stopping a trace.
-- TLS verification stays on; add `--accept-insecure-certs` only for a trusted test site. Usage statistics, CrUX and upstream update checks are disabled. No project files or host browser profile are mounted for MCP.
-- Close or disable the MCP server in the client when done. `vt ps` lists MCP containers, and `vt gc` can remove containers whose local `vt` owner died.
+<details>
+<summary>Profiles, screenshot limits, privacy, and idle shutdown</summary>
 
----
+- The default `--profile debug` includes navigation, page actions, console, network, and performance tracing. Inline screenshots fit within **1280×1600**. Use `--full-size-screenshots` for exact pixels or `--profile full` for the upstream tool catalog, including emulation and memory, and uncapped screenshots.
+- Tabs, sign-in, and manual traces persist while connected. Set `VT_MCP_IDLE_SEC` in the client's MCP environment for automatic shutdown (default `0`, disabled). With a value of `300`, five idle minutes close the connection. Reconnect to start a new browser.
+- With idle shutdown enabled, pending requests hold the session for up to `VT_MCP_PENDING_SEC` (default `300`). A running manual trace does not count as a pending request. Leave idle shutdown disabled for long pauses during traces.
+- TLS verification stays on. Only use `--accept-insecure-certs` for a trusted test site. Usage statistics, CrUX, and upstream update checks are disabled. MCP mounts neither project files nor your host browser profile.
+- Close or disable the server when done. `vt ps` lists MCP containers. `vt gc` can remove containers whose local vt owner died.
 
-## Project Setup and Run Results
+</details>
 
-- **Configure once in `vt.yaml`.** Set a base URL for relative routes, defaults for viewport and theme, readiness checks, and auth profiles. `vt login app` stores a session for `--auth app`; `vt` can re-login and retry when a profile is configured and its credentials are available. Capture commands don't overwrite the stored session unless you pass `--save-auth`.
-- **Check just what changed.** Use `vt lint /settings --selector main --no-shot` to scope layout checks; keep known noise out with targeted `lint.ignore` entries. For a repeatable UI gate, pair a scoped lint check with `vt flow .vt/ui-smoke.yaml --strict` and put the project commands in `AGENTS.md`.
-- **Debug failed steps without guessing.** `click` and `wait_for` report ambiguous matches and support zero-based `nth` and text with non-breaking spaces. Click diagnostics can show which element intercepted the click. `visible_on_page` prioritizes the active dialog and `main`; `vt snap` flags inner scrolling containers.
-- **Read one result per run.** `--json` on browser jobs emits a `vt/1` manifest with the exit status, warnings, diagnostics, and artifact paths. `.vt/runs/<id>/` keeps each run's manifest, captured frames, network/console logs, and failure artifacts when available. Use `vt validate` and `vt schema` for configs, flows, and manifests.
-- **Keep repeated checks fast.** Use `vt serve` for a warm browser, `vt ps` to inspect active jobs, and `vt gc` to clean up old runs and orphaned containers. Browser jobs have concurrency and resource limits.
+## How it works
 
-## How It Works
+The native Rust CLI embeds the Dockerfile, browser scripts, and agent skill. Docker mounts the cached Chrome Headless Shell read-only. CLI jobs also mount the project to write results.
 
 ```mermaid
-flowchart TB
-    Agent["AI Agent<br/>(Claude / Antigravity / Codex / Cursor / OpenCode)"]
-    CLI["vt CLI (Native Rust binary)<br/>Embedded Dockerfile, .cts, idle-wrap.cjs, SKILL.md"]
-    Cache["~/.cache/vibe-harness/<br/>chrome-headless-shell + slot locks"]
-    Docker["Docker Container (vibe-harness/vt)<br/>Node 24 · Playwright · Lighthouse · axe-core · k6 · chrome-devtools-mcp"]
-    App["Target Web App<br/>(localhost / *.localhost / VPN / Docker network)"]
-
-    Agent -->|"CLI commands or stdio MCP"| CLI
-    CLI -->|"Mounts /opt/chrome:ro; project mount for CLI jobs only"| Docker
-    Cache -->|"Mounted read-only"| Docker
-    Docker -->|"host network / Docker Desktop bridge"| App
+flowchart LR
+    Client["Coding agent<br/>or terminal"] --> CLI["vt CLI"]
+    CLI --> Browser["Chrome in Docker"]
+    Browser --> App["Your web app"]
+    CLI --> Results[".vt/runs/"]
+    style CLI fill:#ff5626,stroke:#151411,color:#151411
 ```
 
-### Powered by Battle-Tested Engines (Inside Docker)
+The [Docker image](cli/docker/Dockerfile) includes Playwright, Lighthouse, axe-core, k6, and chrome-devtools-mcp. The CLI keeps the browser cache and slot locks under `~/.cache/vibe-harness/`.
 
-- **Playwright** `1.65.0` & `@playwright/test`
-- **Lighthouse** `13.6.0`
-- **chrome-devtools-mcp** `1.12.0` (runs directly by default; optional idle shutdown)
-- **k6** `2.3.0` (with browser module)
-- **axe-core** `4.10.3`
-
----
-
-## 🛠 Development & Testing
+## Development and testing
 
 ```bash
-# Run Rust unit tests (inside Docker rust:alpine)
-cli/build.sh --test
-
-# Run full test suite via mise (unit, E2E, Playwright, k6, MCP, acceptance)
-mise run test
+cli/build.sh --test   # Rust unit tests in Docker
+mise run test         # Unit, E2E, Playwright, k6, MCP, and acceptance tests
 ```
 
-### Closed reviews
+<details>
+<summary>Closed reviews</summary>
 
 - [Browser context, run manifests, and resource limits](docs/reviews/review-2026-11-18_closed.md)
-- [UI audit: locator diagnostics and scoped layout lint](docs/reviews/review-2026-12-07_closed.md)
+- [UI audit, locator diagnostics, and scoped layout lint](docs/reviews/review-2026-12-07_closed.md)
 - [Cross-platform builds and Docker Desktop smoke tests](docs/next-updates/cross-platform_closed.md)
 - [Chrome DevTools MCP profiles, session lifecycle, and smoke tests](docs/reviews/review-2026-12-08-mcp_closed.md)
+
+</details>
 
 ## License
 
 [MIT](LICENSE)
+
+<p align="center">
+  <a href=".github/brand"><img src=".github/brand/icon.png" width="48" alt="vt brand assets"></a><br>
+  <a href="https://github.com/monforje/vt/releases">Releases</a> &nbsp;·&nbsp;
+  <a href="https://github.com/monforje/vt/actions/workflows/ci.yml">CI</a> &nbsp;·&nbsp;
+  <a href=".github/brand">Brand assets</a>
+</p>

@@ -24,9 +24,9 @@ Architecture: amd64
 Installed-Size: ${SIZE_KB}
 Recommends: docker.io | docker-ce | docker-ce-cli
 Maintainer: dan
-Description: Visual testing CLI for AI agents
- Capture, grid, snapshot, diff, Lighthouse, k6, and chrome-devtools-mcp
- orchestration via Docker.
+Description: Visual testing CLI for coding agents
+ Check layouts, capture screenshots and compare UI changes in Docker.
+ Run Playwright, Lighthouse, k6 and optional Chrome DevTools MCP.
 EOF
 chmod 644 "$STAGE/DEBIAN/control"
 

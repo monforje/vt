@@ -1,5 +1,5 @@
 {
-  description = "vt — Visual testing CLI for AI agents (Linux x86_64)";
+  description = "vt — Visual testing CLI for coding agents (Linux x86_64)";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";

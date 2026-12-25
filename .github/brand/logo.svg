@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="430" height="120" viewBox="0 0 430 120" role="img" aria-labelledby="title">
+  <title id="title">vt</title>
+  <g id="eye" transform="translate(110 60) scale(10)">
+    <path fill="#151411" d="M0-6C-4.6-6-8.7-3.7-11 0-8.7 3.7-4.6 6 0 6H3V5H6V4H8V3H9V2H10V1H11V-1H10V-2H9V-3H8V-4H6V-5H3V-6Z"/>
+    <path fill="#FFF6DE" d="M0-4C-3.4-4-6.3-2.3-8.3 0-6.3 2.3-3.4 4 0 4H4V3H6V2H7V1H8V-1H7V-2H6V-3H4V-4Z"/>
+    <path fill="#151411" d="M0-4A4 4 0 1 0 0 4H2V3H3V2H4V-2H3V-3H2V-4Z"/>
+    <path fill="#FFF6DE" d="M-1.4-3.3Q-1.15-1.45.65-1.25-1.15-1.05-1.4.8-1.65-1.05-3.45-1.25-1.65-1.45-1.4-3.3Z"/>
+    <path fill="#FF5626" d="M1 1H2V2H1Z"/>
+  </g>
+  <g id="wordmark" fill="#151411" transform="translate(260 0) scale(1) skewX(-11)">
+    <path d="M0 27H33L49 91 66 27H114V0H147V27H174V54H147V82Q147 92 158 92H174V120H149Q114 120 114 88V54H91L68 120H28Z"/>
+  </g>
+</svg>

@@ -1,8 +1,10 @@
 {
   "name": "vt",
   "version": "0.2.0",
-  "description": "Визуальная проверка для агентов: vt CLI (скриншоты, матрица вьюпортов × тем за один вход, сценарии, lint вёрстки, axe, журналы сети, дифф прогонов, Lighthouse, k6) + chrome-devtools MCP — всё через Docker",
+  "description": "Visual testing for coding agents. Capture screenshots, check layouts and accessibility, and replay browser flows with the vt CLI in Docker. Includes optional Chrome DevTools MCP.",
   "keywords": [
+    "visual-testing",
+    "coding-agents",
     "playwright",
     "lighthouse",
     "k6",

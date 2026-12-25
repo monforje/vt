@@ -2,7 +2,7 @@
 name = "vt"
 version = "0.2.0"
 edition = "2021"
-description = "Visual testing CLI for AI agents: capture, grid, snapshot, diff, Lighthouse summary"
+description = "Visual testing CLI for coding agents. Check layouts, capture screenshots and compare UI changes in Docker."
 
 [dependencies]
 anyhow = "1"

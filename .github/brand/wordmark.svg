@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="350" height="240" viewBox="0 0 350 240" role="img" aria-labelledby="title">
+  <title id="title">vt</title>
+  <g id="wordmark" fill="#151411" transform="translate(12 0) scale(2) skewX(-11)">
+    <path d="M0 27H33L49 91 66 27H114V0H147V27H174V54H147V82Q147 92 158 92H174V120H149Q114 120 114 88V54H91L68 120H28Z"/>
+  </g>
+</svg>
