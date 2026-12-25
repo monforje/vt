@@ -53,6 +53,47 @@ pub fn save(img: &RgbaImage, p: &str, quality: u8) -> Result<()> {
     Ok(())
 }
 
+/// Проверяем весь пакет до первой записи. Готовые файлы и исходники не заменяем.
+pub fn batch(file: &str) -> Result<Vec<serde_json::Value>> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Crop { file: String, out: String, x: u32, y: u32, w: u32, h: u32 }
+    #[derive(serde::Deserialize)]
+    struct Plan { crops: Vec<Crop> }
+    let plan: Plan = serde_yaml::from_str(&std::fs::read_to_string(file)?)?;
+    if plan.crops.is_empty() { bail!("crops: нужен список областей"); }
+    let mut outputs = std::collections::HashSet::new();
+    let mut sources = std::collections::HashMap::new();
+    for (i, c) in plan.crops.iter().enumerate() {
+        let n = i + 1;
+        let p = Path::new(&c.out);
+        if p.try_exists()? || p.is_symlink() || !outputs.insert(crate::util::abs(&c.out)) {
+            bail!("crops #{n}: путь уже занят: {}", c.out);
+        }
+        if !matches!(p.extension().and_then(|e| e.to_str()), Some("png" | "jpg" | "jpeg")) {
+            bail!("crops #{n}: нужен формат png, jpg или jpeg");
+        }
+        if !sources.contains_key(&c.file) {
+            sources.insert(&c.file, image::image_dimensions(&c.file).with_context(|| format!("crops #{n}: {}", c.file))?);
+        }
+        let (w,h) = sources[&c.file];
+        if c.w == 0 || c.h == 0 || c.x.checked_add(c.w).is_none_or(|x| x > w) || c.y.checked_add(c.h).is_none_or(|y| y > h) {
+            bail!("crops #{n}: область ({},{}) {}x{} вне {} ({w}x{h})", c.x, c.y, c.w, c.h, c.file);
+        }
+    }
+    let mut results = Vec::new();
+    let mut last = None;
+    for c in &plan.crops {
+        if last.as_ref().is_none_or(|(file, _)| file != &c.file) { last = Some((c.file.clone(), load(&c.file)?)); }
+        let image = crop_safe(&last.as_ref().unwrap().1, c.x, c.y, c.w, c.h);
+        if let Some(parent) = Path::new(&c.out).parent() { std::fs::create_dir_all(parent)?; }
+        std::fs::File::create_new(&c.out).with_context(|| format!("нельзя создать {}", c.out))?;
+        save(&image, &c.out, 85)?;
+        results.push(serde_json::json!({"file":crate::util::abs(&c.out),"w":c.w,"h":c.h}));
+    }
+    Ok(results)
+}
+
 fn resize_to(img: &RgbaImage, w: u32, h: u32) -> RgbaImage {
     imageops::resize(img, w.max(1), h.max(1), FilterType::Lanczos3)
 }

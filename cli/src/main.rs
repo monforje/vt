@@ -1,3 +1,11 @@
+// std::print! и std::println! паникуют, когда получатель закрыл канал.
+macro_rules! out {
+    ($($arg:tt)*) => { $crate::util::write_stdout(format_args!($($arg)*)) };
+}
+macro_rules! outln {
+    ($($arg:tt)*) => { out!("{}\n", format_args!($($arg)*)) };
+}
+
 mod auth;
 mod cap;
 mod config;
@@ -43,6 +51,14 @@ enum Cmd {
     Chrome { #[command(subcommand)] cmd: ChromeCmd },
     /// Держать браузер запущенным: start | stop | status. Команды shot/grid/snap/check/flow/guide станут быстрее (без холодного старта)
     Serve { #[command(subcommand)] cmd: ServeCmd },
+    /// Сохранённые вкладки в vt serve для пошагового продолжения flow
+    Session { #[command(subcommand)] cmd: flow::SessionCmd },
+    /// Результат последнего прогона
+    Last(ops::Inspect),
+    /// Результат по ID или пути к каталогу прогона
+    Inspect { id: String, #[command(flatten)] options: ops::Inspect },
+    /// Последние прогоны проекта
+    Runs { #[arg(long)] group: Option<String>, #[arg(long, default_value_t = 10)] limit: usize, #[arg(long)] json: bool },
     /// Playwright CLI целиком (test, codegen, screenshot, pdf, show-trace…)
     #[command(trailing_var_arg = true, allow_hyphen_values = true)]
     Pw { args: Vec<String> },
@@ -80,7 +96,7 @@ enum Cmd {
     /// Сравнить два прогона: кадры по имени, сеть, консоль (id из .vt/runs, путь или latest)
     DiffRun { a: String, b: String, #[arg(long, default_value_t = 8)] tol: u8, #[arg(long, default_value_t = 0.1)] max_diff: f64, #[arg(long)] json: bool },
     /// Уборка: старые прогоны .vt/runs, осиротевшие контейнеры, (--images) старые образы
-    Gc { #[arg(long, default_value_t = 20)] keep: usize, #[arg(long)] older: Option<String>, #[arg(long)] dry_run: bool, #[arg(long)] images: bool, #[arg(long)] json: bool },
+    Gc { #[arg(long)] keep: Option<usize>, #[arg(long, conflicts_with = "images")] group: Option<String>, #[arg(long)] older: Option<String>, #[arg(long)] dry_run: bool, #[arg(long)] images: bool, #[arg(long)] json: bool },
     /// Контейнеры vt (задания, serve, MCP), слоты, сироты
     Ps { #[arg(long)] json: bool },
     /// Сравнить две картинки
@@ -134,6 +150,8 @@ enum ImgCmd {
         #[arg(short, long)] out: Option<String>,
         #[arg(long)] json: bool,
     },
+    /// Вырезать несколько областей по YAML/JSON со списком crops (file, out, x, y, w, h)
+    Batch { file: String, #[arg(long)] json: bool },
     /// Вырезать прямоугольник
     Crop { file: String, x: u32, y: u32, w: u32, h: u32, #[arg(short, long)] out: Option<String>, #[arg(long)] json: bool },
     /// Уменьшить / сменить формат
@@ -183,6 +201,10 @@ fn img_cmd(cmd: ImgCmd) -> Result<i32> {
             let o = out_path(&out, "png");
             img::save(&g, &o, 85)?;
             emit(&json!({"file": abs(&o), "size": format!("{}x{}", g.width(), g.height()), "tokens": est_tokens(g.width(), g.height())}), json);
+        }
+        ImgCmd::Batch { file, json } => {
+            let results = img::batch(&file)?;
+            emit(&json!({"ok":true,"crops":results}), json);
         }
         ImgCmd::Crop { file, x, y, w, h, out, json } => {
             let c = img::crop_safe(&img::load(&file)?, x, y, w, h);
@@ -280,7 +302,7 @@ fn chrome(cmd: ChromeCmd) -> Result<i32> {
             if code == 0 {
                 #[cfg(windows)]
                 if docker::chrome_pointer().exists() { std::fs::remove_file(docker::chrome_pointer())?; }
-                println!("{}", home.display());
+                outln!("{}", home.display());
             }
             Ok(code)
         }
@@ -293,19 +315,19 @@ fn chrome(cmd: ChromeCmd) -> Result<i32> {
             {
                 if home.is_symlink() { std::fs::remove_file(&home)?; } else if home.exists() { bail!("{} уже существует и это не симлинк", home.display()); }
                 std::os::unix::fs::symlink(&target, &home)?;
-                println!("{} -> {}", home.display(), target.display());
+                outln!("{} -> {}", home.display(), target.display());
             }
             #[cfg(windows)]
             {
                 let pointer = docker::chrome_pointer();
                 std::fs::write(&pointer, platform::docker_path(&target))?;
-                println!("{} -> {}", pointer.display(), target.display());
+                outln!("{} -> {}", pointer.display(), target.display());
             }
             Ok(0)
         }
         ChromeCmd::Path => {
             let (d, src) = docker::chrome_dir()?;
-            println!("{} ({src})", d.display());
+            outln!("{} ({src})", d.display());
             Ok(0)
         }
     }
@@ -318,18 +340,22 @@ fn run() -> Result<i32> {
         Cmd::Doctor { json } => doctor(json),
         Cmd::Setup(a) => setup::run(a),
         Cmd::Mcp(a) => docker::mcp(a),
-        Cmd::Build => { docker::build()?; println!("{}", docker::tag()); Ok(0) }
+        Cmd::Build => { docker::build()?; outln!("{}", docker::tag()); Ok(0) }
         Cmd::Chrome { cmd } => chrome(cmd),
         Cmd::Serve { cmd } => match cmd {
-            ServeCmd::Start => { docker::serve_start()?; println!("vt-server запущен: команды съёмки идут через него (VT_NO_SERVE=1 — отключить)"); Ok(0) }
-            ServeCmd::Stop => { docker::serve_stop(); println!("vt-server остановлен"); Ok(0) }
+            ServeCmd::Start => { docker::serve_start()?; outln!("vt-server запущен: команды съёмки идут через него (VT_NO_SERVE=1 — отключить)"); Ok(0) }
+            ServeCmd::Stop => { docker::serve_stop(); outln!("vt-server остановлен"); Ok(0) }
             ServeCmd::Status => {
                 let r = docker::serve_running();
-                println!("{}", if r { "running" } else if docker::serve_exists_any() { "stale (старая версия vt, перезапустите: vt serve start)" } else { "stopped" });
-                if r { if let Some(s) = docker::serve_status() { println!("{s}"); } }
+                outln!("{}", if r { "running" } else if docker::serve_exists_any() { "stale (старая версия vt, перезапустите: vt serve start)" } else { "stopped" });
+                if r { if let Some(s) = docker::serve_status() { outln!("{s}"); } }
                 Ok(if r { 0 } else { 1 })
             }
         },
+        Cmd::Session { cmd } => flow::session(cmd),
+        Cmd::Last(a) => ops::inspect("latest", a),
+        Cmd::Inspect { id, options } => ops::inspect(&id, options),
+        Cmd::Runs { group, limit, json } => ops::runs(group, limit, json),
         Cmd::Pw { args } => pw(args),
         Cmd::Lh { args } => lh::run(args),
         Cmd::K6 { args } => passthrough("k6", args),
@@ -349,7 +375,7 @@ fn run() -> Result<i32> {
         Cmd::Schema { what, ts } => schema_cmd(&what, ts),
         Cmd::Validate { file, strict, vars, json } => validate_cmd(&file, strict, &vars, json),
         Cmd::DiffRun { a, b, tol, max_diff, json } => ops::diff_run(a, b, tol, max_diff, json),
-        Cmd::Gc { keep, older, dry_run, images, json } => ops::gc(keep, older, dry_run, images, json),
+        Cmd::Gc { keep, older, group, dry_run, images, json } => ops::gc(keep, older, group, dry_run, images, json),
         Cmd::Ps { json } => ops::ps(json),
         Cmd::Diff(a) => diff_cmd(a),
         Cmd::Img { cmd } => img_cmd(cmd),
@@ -363,9 +389,11 @@ fn main() {
         Err(e) => {
             let code = code_of(&e);
             let args: Vec<String> = std::env::args().collect();
-            if args.iter().any(|a| a == "--json") {
+            if args.iter().any(|a| a == "--agent") {
+                outln!("{}", run::summary(&run::error_manifest("flow", code, &format!("{e:#}"))));
+            } else if args.iter().any(|a| a == "--json") {
                 // протокол vt/1: результат всегда в stdout, даже при сбое
-                println!("{}", run::error_manifest(args.get(1).map(String::as_str).unwrap_or(""), code, &format!("{e:#}")));
+                outln!("{}", run::error_manifest(args.get(1).map(String::as_str).unwrap_or(""), code, &format!("{e:#}")));
             } else {
                 eprintln!("vt: {e:#}");
             }
@@ -375,7 +403,7 @@ fn main() {
 }
 
 fn schema_cmd(what: &str, ts: bool) -> Result<i32> {
-    if ts { print!("{}", scenario::ts_types()); return Ok(0); }
+    if ts { out!("{}", scenario::ts_types()); return Ok(0); }
     let v: serde_json::Value = match what {
         "manifest" | "vt/1" => serde_json::from_str(schema::MANIFEST)?,
         "config" => serde_json::from_str(schema::CONFIG)?,
@@ -383,7 +411,7 @@ fn schema_cmd(what: &str, ts: bool) -> Result<i32> {
         "steps" => json!(scenario::STEPS.iter().map(|d| json!({"step": d.name, "doc": d.doc, "short": d.short, "args": d.args.iter().map(|a| a.0).collect::<Vec<_>>()})).collect::<Vec<_>>()),
         _ => return Err(usage(format!("vt schema {what}: есть manifest | flow | config | steps (и --ts)"))),
     };
-    println!("{}", serde_json::to_string_pretty(&v)?);
+    outln!("{}", serde_json::to_string_pretty(&v)?);
     Ok(0)
 }
 

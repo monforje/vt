@@ -18,26 +18,27 @@ pub struct StepDef {
 macro_rules! step { ($n:expr, $s:expr, [$(($a:expr, $t:expr)),*], $d:expr) => { StepDef { name: $n, short: $s, args: &[$(($a, $t)),*], doc: $d } }; }
 
 pub const STEPS: &[StepDef] = &[
+    step!("actor", "s", [], "Перейти на вкладку участника из actors"),
     step!("goto", "s", [("url", "s")], "Открыть URL (относительно base_url)"),
-    step!("fill", "", [("selector", "s"), ("value", "*")], "Заполнить поле"),
-    step!("type", "", [("selector", "s"), ("text", "s"), ("value", "s"), ("delay", "n")], "Ввести текст посимвольно"),
-    step!("press", "s", [("selector", "s"), ("key", "s")], "Нажать клавишу (в поле или на странице)"),
-    step!("select", "", [("selector", "s"), ("value", "*")], "Выбрать вариант в <select>"),
-    step!("check", "s", [("selector", "s")], "Отметить чекбокс"),
-    step!("uncheck", "s", [("selector", "s")], "Снять чекбокс"),
-    step!("hover", "s", [("selector", "s")], "Навести курсор"),
+    step!("fill", "", [("selector", "s"), ("nth", "i"), ("value", "*")], "Заполнить поле"),
+    step!("type", "", [("selector", "s"), ("nth", "i"), ("text", "s"), ("value", "s"), ("delay", "n")], "Ввести текст посимвольно"),
+    step!("press", "s", [("selector", "s"), ("nth", "i"), ("key", "s")], "Нажать клавишу (в поле или на странице)"),
+    step!("select", "", [("selector", "s"), ("nth", "i"), ("value", "*")], "Выбрать вариант в <select>"),
+    step!("check", "s", [("selector", "s"), ("nth", "i")], "Отметить чекбокс"),
+    step!("uncheck", "s", [("selector", "s"), ("nth", "i")], "Снять чекбокс"),
+    step!("hover", "s", [("selector", "s"), ("nth", "i")], "Навести курсор"),
     step!("click", "s", [("selector", "s"), ("nth", "i")], "Клик"),
-    step!("dblclick", "s", [("selector", "s")], "Двойной клик"),
+    step!("dblclick", "s", [("selector", "s"), ("nth", "i")], "Двойной клик"),
     step!("wait", "n", [("ms", "n")], "Пауза, мс"),
     step!("wait_for", "s", [("selector", "s"), ("nth", "i"), ("url", "s"), ("state", "s"), ("timeout", "n")], "Ждать элемент или URL"),
     step!("wait_http", "s", [("url", "s"), ("timeout", "n")], "Ждать, пока URL ответит 2xx/3xx"),
-    step!("wait_for_stable", "s", [("selector", "s"), ("ms", "n"), ("timeout", "n")], "Ждать, пока рамка элемента перестанет меняться"),
-    step!("scroll_into_view", "s", [("selector", "s")], "Прокрутить к элементу"),
-    step!("expect_text", "s", [("text", "s"), ("selector", "s"), ("timeout", "n")], "Текст виден (или есть в значении поля)"),
-    step!("expect_visible", "s", [("selector", "s"), ("timeout", "n")], "Элемент виден"),
-    step!("expect_hidden", "s", [("selector", "s"), ("timeout", "n")], "Элемент скрыт"),
-    step!("expect_value", "", [("selector", "s"), ("value", "*"), ("contains", "*"), ("timeout", "n")], "Значение поля"),
-    step!("expect_focused", "s", [("selector", "s"), ("timeout", "n")], "Фокус на элементе"),
+    step!("wait_for_stable", "s", [("selector", "s"), ("nth", "i"), ("ms", "n"), ("timeout", "n")], "Ждать, пока рамка элемента перестанет меняться"),
+    step!("scroll_into_view", "s", [("selector", "s"), ("nth", "i")], "Прокрутить к элементу"),
+    step!("expect_text", "s", [("text", "s"), ("exact", "b"), ("visible", "b"), ("selector", "s"), ("nth", "i"), ("timeout", "n")], "Текст виден (или есть в значении поля)"),
+    step!("expect_visible", "s", [("selector", "s"), ("nth", "i"), ("timeout", "n")], "Элемент виден"),
+    step!("expect_hidden", "s", [("selector", "s"), ("nth", "i"), ("timeout", "n")], "Элемент скрыт"),
+    step!("expect_value", "", [("selector", "s"), ("nth", "i"), ("value", "*"), ("contains", "*"), ("timeout", "n")], "Значение поля"),
+    step!("expect_focused", "s", [("selector", "s"), ("nth", "i"), ("timeout", "n")], "Фокус на элементе"),
     step!("expect_url", "s", [("contains", "s"), ("regex", "s"), ("timeout", "n")], "Текущий URL"),
     step!("expect_request", "s", [("method", "s"), ("path", "s"), ("url", "s"), ("status", "n"), ("timeout", "n")], "В журнале сети есть запрос"),
     step!("expect_no_console_errors", "", [("ignore", "a")], "Нет ошибок консоли с прошлой такой проверки"),
@@ -48,12 +49,12 @@ pub const STEPS: &[StepDef] = &[
     step!("route", "", [("url", "s"), ("method", "s"), ("status", "n"), ("json", "*"), ("body", "s"), ("headers", "o"), ("delay", "n"), ("abort", "*"), ("times", "n"), ("passthrough", "b")], "Мок ответа"),
     step!("unroute", "s", [("url", "s")], "Снять мок"),
     step!("offline", "b", [], "Включить/выключить сеть"),
-    step!("upload", "", [("selector", "s"), ("files", "*"), ("file", "s")], "Загрузить файлы (пути внутри проекта)"),
+    step!("upload", "", [("selector", "s"), ("nth", "i"), ("files", "*"), ("file", "s")], "Загрузить файлы (пути внутри проекта)"),
     step!("eval", "s", [("script", "s"), ("as", "s"), ("expect", "*")], "JS-выражение в странице; значение — в values и {{as}}"),
     step!("script", "s", [("code", "s"), ("as", "s"), ("args", "*")], "JS с доступом к page/ctx (аварийный выход)"),
     step!("save_auth", "", [], "Сохранить сессию в файл --auth"),
-    step!("snap", "s", [("selector", "s"), ("interactive", "b"), ("dom", "b"), ("depth", "n"), ("max_chars", "n"), ("out", "s")], "Текстовый снимок"),
-    step!("shot", "s", [("out", "s"), ("selector", "s"), ("full", "b"), ("wait", "n"), ("highlight", "a"), ("crop_around", "s"), ("pad", "n"), ("title", "s"), ("caption", "s"), ("ready", "o")], "Скриншот"),
+    step!("snap", "s", [("selector", "s"), ("nth", "i"), ("interactive", "b"), ("dom", "b"), ("depth", "n"), ("max_chars", "n"), ("out", "s")], "Текстовый снимок"),
+    step!("shot", "s", [("out", "s"), ("selector", "s"), ("nth", "i"), ("full", "b"), ("wait", "n"), ("highlight", "a"), ("anchors", "o"), ("crop_around", "s"), ("pad", "n"), ("title", "s"), ("caption", "s"), ("ready", "o")], "Скриншот"),
     step!("lint", "", [("rules", "a"), ("max", "n"), ("fail", "b"), ("selector", "s")], "Эвристики вёрстки"),
     step!("a11y", "", [("impact", "s"), ("tags", "a"), ("fail", "b")], "Доступность (axe-core)"),
     step!("matrix", "", [("viewports", "a"), ("themes", "a"), ("steps", "a")], "Шаги в каждой комбинации viewport × theme"),
@@ -65,7 +66,7 @@ pub const STEPS: &[StepDef] = &[
 
 pub const META: &[&str] = &["destructive", "note", "soft", "name", "timeout", "on_error"];
 pub const TOP: &[&str] = &["base_url", "viewport", "viewports", "themes", "scale", "dark", "theme", "steps", "timeout", "attach_timeout", "job_timeout",
-    "allow_stale", "guide", "title", "vars", "name", "description", "on_error", "ready", "routes", "offline", "headers", "local_storage", "settle", "wait", "auth"];
+    "allow_stale", "guide", "title", "vars", "name", "description", "on_error", "ready", "routes", "offline", "headers", "local_storage", "settle", "wait", "auth", "actors"];
 
 pub fn def(name: &str) -> Option<&'static StepDef> { STEPS.iter().find(|s| s.name == name) }
 
@@ -223,7 +224,17 @@ pub fn lint(spec: &Value, plugins: &[String]) -> (Vec<String>, Vec<String>) {
     if let Some(o) = spec.as_object() {
         for k in o.keys() { if !TOP.contains(&k.as_str()) && k != "mode" { warns.push(format!("unknown_key: {k} (верхний уровень)")); } }
     }
-    fn walk(steps: &[Value], path: &str, plugins: &[String], errs: &mut Vec<String>, warns: &mut Vec<String>) {
+    let actors = &spec["actors"];
+    if !actors.is_null() && !actors.is_object() { errs.push("actors: нужен словарь участников".into()); }
+    for (name, a) in actors.as_object().into_iter().flatten() {
+        if name.is_empty() || !a.is_object() || a.get("auth").is_some_and(|x| !x.is_string()) {
+            errs.push(format!("actors.{name}: ожидается {{auth: профиль}} или {{}}"));
+        }
+        for key in a.as_object().into_iter().flat_map(|m| m.keys()) {
+            if key != "auth" { errs.push(format!("actors.{name}: неизвестный ключ {key}")); }
+        }
+    }
+    fn walk(steps: &[Value], actors: &Value, path: &str, plugins: &[String], errs: &mut Vec<String>, warns: &mut Vec<String>) {
         for (i, st) in steps.iter().enumerate() {
             let at = format!("{path}{}", i + 1);
             let Some(m) = st.as_object() else { errs.push(format!("шаг {at}: должен быть словарём")); continue };
@@ -231,7 +242,10 @@ pub fn lint(spec: &Value, plugins: &[String]) -> (Vec<String>, Vec<String>) {
             // действие — первый известный шаг (или плагин); остальное — лишние ключи
             acts.sort_by_key(|k| !(def(k).is_some() || plugins.iter().any(|p| p == *k)));
             let Some(act) = acts.first() else { errs.push(format!("шаг {at}: нет действия")); continue };
-            for extra in acts.iter().skip(1) { warns.push(format!("unknown_key: {extra} (шаг {at} {act}: лишний ключ, выполняется только {act})")); }
+            for extra in acts.iter().skip(1) {
+                let hint = if *extra == "nth" { format!("; пример: - {act}: {{selector: '#field', nth: 0}}") } else { String::new() };
+                warns.push(format!("unknown_key: {extra} (шаг {at} {act}: лишний ключ, выполняется только {act}){hint}"));
+            }
             if plugins.iter().any(|p| p == *act) { continue; }
             let Some(d) = def(act) else {
                 let near: Vec<&str> = STEPS.iter().map(|s| s.name).filter(|n| n.contains(act.as_str()) || act.contains(n) || lev(n, act) <= 2).collect();
@@ -239,15 +253,33 @@ pub fn lint(spec: &Value, plugins: &[String]) -> (Vec<String>, Vec<String>) {
                 continue;
             };
             let v = &m[act.as_str()];
+            if *act == "actor" && !v.as_str().is_some_and(|k| actors.get(k).is_some()) {
+                errs.push(format!("шаг {at}: неизвестный actor {v}, объявите его в actors"));
+            }
             match v {
                 Value::Object(args) => {
-                    for k in args.keys() { if !d.args.iter().any(|(a, _)| a == k) { warns.push(format!("unknown_key: {k} (шаг {at} {act}; есть: {})", d.args.iter().map(|a| a.0).collect::<Vec<_>>().join(" "))); } }
-                    if let Some(n) = args.get("nth").filter(|_| ["click", "wait_for"].contains(&act.as_str())) {
+                    for k in args.keys().filter(|k| !d.args.iter().any(|(a, _)| a == *k)) {
+                        let hint = if META.contains(&k.as_str()) { format!("; пример: - {{ {act}: {{selector: '#field'}}, timeout: 1000, soft: true }}") } else { String::new() };
+                        warns.push(format!("unknown_key: {k} (шаг {at} {act}; есть: {}){hint}", d.args.iter().map(|a| a.0).collect::<Vec<_>>().join(" ")));
+                    }
+                    if *act == "expect_text" {
+                        if !v["text"].is_string() { errs.push(format!("шаг {at}: expect_text требует text")); }
+                        for k in ["visible", "exact"] {
+                            if args.get(k).is_some_and(|v| !v.is_boolean()) { errs.push(format!("шаг {at}: {k} должен быть true или false")); }
+                        }
+                    }
+                    if *act == "shot" && args.get("anchors").is_some_and(|a| !a.is_object()) {
+                        errs.push(format!("шаг {at}: anchors должен быть словарём"));
+                    }
+                    if let Some(n) = args.get("nth").filter(|_| d.args.iter().any(|a| a.0 == "nth")) {
+                        if !args.contains_key("selector") && !["upload", "wait_for_stable"].contains(&d.name) && !args.contains_key("url") {
+                            errs.push(format!("шаг {at} {act}: для nth нужен selector"));
+                        }
                         let deferred = n.as_str().is_some_and(|s| s.contains("{{") || s.contains("${"));
                         if !deferred && !n.as_u64().is_some_and(|n| n <= 9_007_199_254_740_991) { errs.push(format!("шаг {at} {act}: nth должен быть целым числом ≥ 0")); }
                         if *act == "wait_for" && args.contains_key("url") { errs.push(format!("шаг {at} wait_for: nth применим только с selector, не с url")); }
                     }
-                    if *act == "matrix" { if let Some(s) = v["steps"].as_array() { walk(s, &format!("{at}."), plugins, errs, warns); } }
+                    if *act == "matrix" { if let Some(s) = v["steps"].as_array() { walk(s, actors, &format!("{at}."), plugins, errs, warns); } }
                 }
                 Value::Null if d.short.is_empty() && !d.args.is_empty() && !["expect_no_console_errors", "expect_no_http_errors", "lint", "a11y"].contains(&d.name) => errs.push(format!("шаг {at} {act}: нужны аргументы ({})", d.args.iter().map(|a| a.0).collect::<Vec<_>>().join(" "))),
                 Value::Null => {}
@@ -257,7 +289,7 @@ pub fn lint(spec: &Value, plugins: &[String]) -> (Vec<String>, Vec<String>) {
         }
     }
     let steps = spec["steps"].as_array().cloned().unwrap_or_default();
-    walk(&steps, "", plugins, &mut errs, &mut warns);
+    walk(&steps, actors, "", plugins, &mut errs, &mut warns);
     (errs, warns)
 }
 
@@ -295,6 +327,7 @@ pub fn flow_schema() -> Value {
             "base_url": {"type": "string"}, "viewport": {"type": "string", "pattern": "^\\d+x\\d+$"}, "title": {"type": "string"},
             "vars": {"type": "object"}, "timeout": {"type": "number"}, "job_timeout": {"type": "number"}, "allow_stale": {"type": "boolean"},
             "on_error": {"enum": ["stop", "continue"]}, "viewports": {"type": "array"}, "themes": {"type": "array"}, "theme": {"type": "string"},
+            "actors": {"type": "object", "additionalProperties": {"type": "object", "properties": {"auth": {"type": "string"}}}},
             "routes": {"type": "array"}, "guide": {"type": "object"},
             "steps": {"type": "array", "items": {"anyOf": steps, "properties": meta}}
         }
@@ -313,7 +346,7 @@ pub fn ts_types() -> String {
         names.push(ty);
     }
     s.push_str(&format!("/** Шаг плагина: .vt/plugins/<имя>.js */\nexport type PluginStep = StepMeta & Record<string, unknown>;\nexport type Step = {} | PluginStep;\n", names.join(" | ")));
-    s.push_str("export interface Flow { base_url?: string; viewport?: string; title?: string; vars?: Record<string, unknown>; timeout?: number; job_timeout?: number; allow_stale?: boolean; on_error?: 'stop' | 'continue'; steps: Step[]; [key: string]: unknown }\n");
+    s.push_str("export interface Flow { actors?: Record<string, { auth?: string }>; base_url?: string; viewport?: string; title?: string; vars?: Record<string, unknown>; timeout?: number; job_timeout?: number; allow_stale?: boolean; on_error?: 'stop' | 'continue'; steps: Step[]; [key: string]: unknown }\n");
     s
 }
 
@@ -338,6 +371,19 @@ mod tests {
         assert_eq!(e.len(), 1, "{e:?}");
         assert!(e[0].contains("click"));
         assert_eq!(w.len(), 3, "{w:?}");
+    }
+
+    #[test]
+    fn indexed_selectors_and_roles() {
+        for step in STEPS.iter().filter(|s| s.name != "lint" && s.args.contains(&("selector", "s"))) {
+            assert!(step.args.contains(&("nth", "i")), "{}", step.name);
+            let spec = json!({"steps":[{(step.name):{"selector":"input", "nth":-1}}]});
+            assert!(lint(&spec, &[]).0.iter().any(|s| s.contains("nth")));
+        }
+        let spec = json!({"actors":{"buyer":{}}, "steps":[{"actor":"buyer"},{"actor":"unknown"}]});
+        let errors = lint(&spec, &[]).0;
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].contains("шаг 2"));
     }
 
     #[test]

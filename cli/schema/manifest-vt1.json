@@ -8,6 +8,11 @@
   "properties": {
     "schema": { "const": "vt/1" },
     "run_id": { "type": "string" },
+    "group": { "type": "string" },
+    "session": { "type": "string" },
+    "progress": { "type": "string" },
+    "operations": { "type": "array", "items": { "type": "object", "required": ["method", "path", "outcome"],
+      "properties": { "actor": { "type": "string" }, "outcome": { "enum": ["response", "unknown"] } } } },
     "cmd": { "type": "string" },
     "ok": { "type": "boolean" },
     "exit": { "enum": ["ok", "check_failed", "usage", "page_error", "infra", "slot_timeout", "interrupted", "error"] },
@@ -23,6 +28,8 @@
       "items": {
         "type": "object", "required": ["kind", "file"],
         "properties": { "kind": { "type": "string" }, "file": { "type": "string" }, "w": { "type": "integer" }, "h": { "type": "integer" }, "tokens": { "type": "integer" },
+          "anchor_units": { "const": "image_px" }, "anchors": { "type": "object", "additionalProperties": {
+            "type": "object", "required": ["x", "y", "w", "h"] } },
           "step": { "type": "integer" }, "viewport": { "type": "string" }, "theme": { "type": "string" } }
       }
     },

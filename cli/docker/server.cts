@@ -10,6 +10,33 @@ const RECYCLE = Number(process.env.VT_RECYCLE_JOBS || 50);
 const IDLE_MS = Number(process.env.VT_IDLE_MIN || 30) * 60000;
 const started = Date.now();
 let browser: any = null;
+// Вкладки живут только в этом браузере. Имена из разных проектов независимы.
+const sessions = new Map<string, any>();
+async function dispatch(job: any) {
+  process.chdir(job.cwd);
+  const b = await getBrowser();
+  const {session, session_op: op} = job.spec;
+  if (!session) return execute(b, job.spec, job.env);
+  const key = JSON.stringify([process.cwd(), session]);
+  const state = sessions.get(key);
+  const fail = (error: string) => ({ok:false, kind:'usage', error});
+  if (op === 'start') {
+    if (state) return fail('сессия уже существует: ' + session);
+    sessions.set(key, {tabs:new Map(), active:'', vars:{}});
+    return {ok:true, session, started:true};
+  }
+  if (!state) return fail('сессия не найдена: ' + session + ' (vt session start <имя>), шаги не выполнялись');
+  if (op === 'stop') {
+    sessions.delete(key);
+    await Promise.all([...state.tabs.values()].map((t: any) => t.ctx.close().catch(() => {})));
+    return {ok:true, session, stopped:true};
+  }
+  if (!state.used && (op === 'inspect' || job.spec.from_step)) return fail('у сессии ещё нет вкладки для продолжения');
+  if (state.used && !op && !job.spec.from_step) return fail('у сессии уже есть вкладка, укажите --from-step явно');
+  if ([...state.tabs.values()].some((t:any) => t.page.isClosed())) return fail('вкладка закрыта, продолжение невозможно');
+  const result = await execute(b, job.spec, job.env, state);
+  return {...result, session};
+}
 let launches = 0, jobsDone = 0, sinceLaunch = 0, queued = 0, lastActive = Date.now();
 let running: any = null;
 let curJob: any = null;
@@ -19,12 +46,13 @@ const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 const TIMEOUT = Symbol('timeout');
 
 async function dropBrowser() {
+  sessions.clear();
   const b = browser; browser = null; sinceLaunch = 0;
   if (b) await Promise.race([b.close().catch(() => {}), sleep(5000)]);
 }
 async function getBrowser() {
-  if (browser && browser.isConnected() && sinceLaunch >= RECYCLE) await dropBrowser();
-  if (!browser || !browser.isConnected()) { browser = await launch(); launches++; }
+  if (!sessions.size && browser && browser.isConnected() && sinceLaunch >= RECYCLE) await dropBrowser();
+  if (!browser || !browser.isConnected()) { sessions.clear(); browser = await launch(); launches++; }
   sinceLaunch++;
   return browser;
 }
@@ -34,7 +62,7 @@ async function runJob(job: any) {
   running = { cwd: job.cwd, since: Date.now(), cmd: job.spec.mode }; curJob = job;
   const limit = (Number(job.spec.job_timeout) || 180) * 1000;
   let timer: any;
-  const p = (async () => { process.chdir(job.cwd); return await execute(await getBrowser(), job.spec, job.env); })();
+  const p = dispatch(job);
   p.catch(() => {});
   const res: any = await Promise.race([p, new Promise(r => { timer = setTimeout(() => r(TIMEOUT), limit); })]);
   clearTimeout(timer);
@@ -55,7 +83,7 @@ async function runJob(job: any) {
 
 http.createServer((req: any, res: any) => {
   if (req.method === 'GET') {
-    if (req.url === '/status') res.end(JSON.stringify({ up_s: Math.round((Date.now() - started) / 1000), jobs_done: jobsDone, queued, running, browser_launches: launches, jobs_since_launch: sinceLaunch, rss_mb: Math.round(process.memoryUsage().rss / 1048576) }));
+    if (req.url === '/status') res.end(JSON.stringify({ up_s: Math.round((Date.now() - started) / 1000), jobs_done: jobsDone, sessions: sessions.size, queued, running, browser_launches: launches, jobs_since_launch: sinceLaunch, rss_mb: Math.round(process.memoryUsage().rss / 1048576) }));
     else res.end('ok');
     return;
   }

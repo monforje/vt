@@ -79,6 +79,9 @@ pub struct Common {
     /// Что считать ошибкой (exit 1), через запятую: http,console,blank,overlay,lint,a11y. Без флага — только warnings
     #[arg(long)]
     pub fail_on: Option<String>,
+    /// Группа для vt runs и vt gc (по умолчанию VT_RUN_GROUP)
+    #[arg(long)]
+    pub group: Option<String>,
     /// Имя каталога прогона вместо <дата>-<команда>-<хэш>
     #[arg(long)]
     pub run_name: Option<String>,
@@ -96,6 +99,9 @@ pub struct ShotArgs {
     /// Снимать только элемент по CSS-селектору
     #[arg(long)]
     pub selector: Option<String>,
+    /// Индекс с нуля при нескольких совпадениях
+    #[arg(long, requires = "selector")]
+    pub nth: Option<u32>,
     /// Вся страница целиком (с внутренним скроллом: если прокручивается main, а не документ)
     #[arg(long)]
     pub full: bool,
@@ -171,6 +177,9 @@ pub struct SnapArgs {
     /// Ограничить поддеревом по CSS-селектору
     #[arg(long)]
     pub selector: Option<String>,
+    /// Индекс с нуля при нескольких совпадениях
+    #[arg(long, requires = "selector")]
+    pub nth: Option<u32>,
     /// Компактный DOM вместо a11y-дерева
     #[arg(long)]
     pub dom: bool,
@@ -198,6 +207,9 @@ pub struct CheckArgs {
     pub baseline_dir: String,
     #[arg(long)]
     pub selector: Option<String>,
+    /// Индекс с нуля при нескольких совпадениях
+    #[arg(long, requires = "selector")]
+    pub nth: Option<u32>,
     #[arg(long)]
     pub full: bool,
     /// Допуск по каналу (0..255)
@@ -253,17 +265,17 @@ struct Shot {
     url: String, final_url: String, file: String, w: u32, h: u32, status: Option<u32>, title: String, theme: String, viewport: String,
     console_errors: Vec<String>, failed_requests: u32, http_errors: u32, aborted_requests: u32,
     http_error_list: Vec<Value>, failed_list: Vec<Value>, highlights: Vec<Value>, highlight_missing: Vec<String>,
-    lint: Vec<Value>, a11y: Vec<Value>, warnings: Vec<String>, error: Option<String>, kind: Option<String>,
+    lint: Vec<Value>, a11y: Vec<Value>, warnings: Vec<String>, error: Option<String>, kind: Option<String>, failed: Option<Value>,
 }
 
 #[derive(Clone, Default)]
-struct Item { url: String, w: u32, h: u32, selector: Option<String>, full: bool, out: String, highlight: Vec<String>, crop_around: Option<String>, pad: u32, theme: Option<String> }
+struct Item { url: String, w: u32, h: u32, selector: Option<String>, nth: Option<u32>, full: bool, out: String, highlight: Vec<String>, crop_around: Option<String>, pad: u32, theme: Option<String> }
 
 struct Cap { shots: Vec<Shot>, warnings: Vec<String> }
 
 /// Оборачивает команду в каталог прогона: любая ошибка превращается в манифест на stdout с нужным кодом выхода.
-pub fn with_run(cmd: &str, name: Option<&str>, json: bool, f: impl FnOnce(&Run) -> Result<i32>) -> Result<i32> {
-    let run = Run::new(cmd, name)?;
+pub fn with_run(cmd: &str, name: Option<&str>, group: Option<&str>, agent: bool, json: bool, f: impl FnOnce(&Run) -> Result<i32>) -> Result<i32> {
+    let run = Run::new(cmd, name, group, agent)?;
     match f(&run) {
         Ok(c) => Ok(c),
         Err(e) => {
@@ -368,7 +380,7 @@ pub fn submit_env(run: &Run, mut spec: Value, env: &[String]) -> Result<Value> {
     // задание — файлом в каталоге прогона: одна строка argv ограничена 128 КБ (init_script, плагины, длинные сценарии)
     let spec_file = run.p("spec.json");
     std::fs::write(&spec_file, spec.to_string()).map_err(|e| infra(format!("не могу записать {spec_file}: {e}")))?;
-    let job = Spec::capture_job(&format!("@{spec_file}"), env, timeout, &alive)?;
+    let job = Spec::capture_job(&format!("@{spec_file}"), env, timeout, &alive, spec["session"].is_string())?;
     *run.mode.borrow_mut() = job.mode.into();
     if job.out.timed_out {
         return Err(infra(format!("тайм-аут задания ({} с): контейнер остановлен (VT_JOB_TIMEOUT=N, limits.job_timeout в vt.yaml или job_timeout в сценарии)", timeout.as_secs())));
@@ -435,7 +447,10 @@ pub fn submit_auth(run: &Run, mut spec: Value, env: &[String], auth: &Option<Aut
     let v = submit_env(run, spec.clone(), env)?;
     if let Some(a) = auth {
         // успешный flow, который сам вошёл (allow_stale), повторять нельзя: шаги (и destructive) выполнились бы дважды
-        let recovered = spec["mode"] == "flow" && v["ok"] == json!(true);
+        let recovered = spec["mode"] == "flow" && (v["ok"] == json!(true) || v["steps_run"].as_u64().unwrap_or(0) > 0);
+        if recovered && is_stale(&v) && v["ok"] != true {
+            push_unique(warnings, "auth_stale: сценарий уже начат, действия не повторялись");
+        }
         if is_stale(&v) && !recovered {
             match a.can_relogin() {
                 Ok(()) => {
@@ -454,7 +469,7 @@ pub fn submit_auth(run: &Run, mut spec: Value, env: &[String], auth: &Option<Aut
 fn capture(run: &Run, items: &[Item], c: &Common, default_scale: f64, no_numbers: bool, auth: &Option<Auth>, extra: Value) -> Result<Cap> {
     let mut spec = json!({
         "mode": "shots", "scale": c.scale.unwrap_or(default_scale), "no_numbers": no_numbers, "concurrency": crate::slots::env_num("VT_CONCURRENCY", 2),
-        "items": items.iter().map(|i| json!({"url": i.url, "w": i.w, "h": i.h, "selector": i.selector, "full": i.full, "out": i.out, "highlight": i.highlight, "crop_around": i.crop_around, "pad": i.pad, "theme": i.theme})).collect::<Vec<_>>(),
+        "items": items.iter().map(|i| json!({"url": i.url, "w": i.w, "h": i.h, "selector": i.selector, "nth": i.nth, "full": i.full, "out": i.out, "highlight": i.highlight, "crop_around": i.crop_around, "pad": i.pad, "theme": i.theme})).collect::<Vec<_>>(),
     });
     ctx_fields(c, &mut spec)?;
     if let Value::Object(e) = extra { spec.as_object_mut().unwrap().extend(e); }
@@ -487,7 +502,7 @@ fn verdict(c: &Common, shots: &[Shot], warnings: &mut Vec<String>) -> i32 {
     let mut code = 0;
     // вид ошибки кадра: usage → 2, infra → 4, остальное (страница, сеть, вход) → 3
     for s in shots.iter().filter(|s| s.error.is_some()) {
-        let c = match s.kind.as_deref() { Some("usage") => EXIT_USAGE, Some("infra") => EXIT_INFRA, _ => EXIT_PAGE };
+        let c = match s.kind.as_deref() { Some("step") => EXIT_CHECK, Some("usage") => EXIT_USAGE, Some("infra") => EXIT_INFRA, _ => EXIT_PAGE };
         code = code.max(c);
     }
     if warnings.iter().any(|w| w == "auth_stale") { code = EXIT_PAGE; }
@@ -564,7 +579,7 @@ fn list_arg(flag: &Option<String>, cfg_key: &str, matrix: bool) -> Vec<String> {
 
 pub fn shot(a: ShotArgs) -> Result<i32> {
     let json = a.common.json;
-    with_run("shot", a.common.run_name.as_deref(), json, |run| {
+    with_run("shot", a.common.run_name.as_deref(), a.common.group.as_deref(), false, json, |run| {
         let url = config::resolve_url(&a.url)?;
         let vps = list_arg(&a.viewports, "viewports", a.matrix);
         let ths = list_arg(&a.themes, "themes", a.matrix);
@@ -578,13 +593,13 @@ pub fn shot(a: ShotArgs) -> Result<i32> {
         let post = a.max_width.is_some() || want_jpeg || !a.no_fit || !inside_cwd(&final_out);
         let raw = if post { run.p("tmp/raw.png") } else { final_out.clone() };
         let auth = auth::prepare(&a.common.auth, run)?;
-        let cap = capture(run, &[Item { url: url.clone(), w, h, selector: a.selector.clone(), full: a.full, out: raw.clone(), highlight: a.highlight.clone(), crop_around: a.crop_around.clone(), pad: a.pad, theme: None }], &a.common, 1.0, a.no_numbers, &auth, json!({}))?;
+        let cap = capture(run, &[Item { url: url.clone(), w, h, selector: a.selector.clone(), nth: a.nth, full: a.full, out: raw.clone(), highlight: a.highlight.clone(), crop_around: a.crop_around.clone(), pad: a.pad, theme: None }], &a.common, 1.0, a.no_numbers, &auth, json!({}))?;
         let mut warnings = cap.warnings;
         let s = cap.shots.into_iter().next().context("пустой результат")?;
         let code = verdict(&a.common, std::slice::from_ref(&s), &mut warnings);
         finalize_auth(&auth, &a.common, code, &mut warnings);
         if let Some(e) = &s.error {
-            return Ok(run.finish(json!({"error": e, "url": s.url, "warnings": warnings}), code.max(EXIT_USAGE), json));
+            return Ok(run.finish(json!({"error": e, "failed":s.failed, "url": s.url, "warnings": warnings}), code, json));
         }
         let (mut fw, mut fh) = (s.w, s.h);
         if raw != final_out {
@@ -621,7 +636,7 @@ fn shot_matrix(run: &Run, a: &ShotArgs, url: &str, vps: Vec<String>, ths: Vec<St
             i += 1;
             let rel = naming.replace("{name}", &name).replace("{viewport}", vp).replace("{theme}", th).replace("{i}", &format!("{i:02}"));
             if rel.contains("..") || rel.starts_with('/') { return Err(usage(format!("naming: путь {rel} должен быть относительным, без .."))); }
-            items.push(Item { url: url.to_string(), w, h, selector: a.selector.clone(), full: a.full, out: run.p(&format!("shots/{rel}")), highlight: a.highlight.clone(), crop_around: a.crop_around.clone(), pad: a.pad, theme: Some(th.clone()) });
+            items.push(Item { url: url.to_string(), w, h, selector: a.selector.clone(), nth: a.nth, full: a.full, out: run.p(&format!("shots/{rel}")), highlight: a.highlight.clone(), crop_around: a.crop_around.clone(), pad: a.pad, theme: Some(th.clone()) });
         }
     }
     let auth = auth::prepare(&a.common.auth, run)?;
@@ -649,7 +664,7 @@ fn shot_matrix(run: &Run, a: &ShotArgs, url: &str, vps: Vec<String>, ths: Vec<St
 
 pub fn grid(a: GridArgs) -> Result<i32> {
     let json = a.common.json;
-    with_run("grid", a.common.run_name.as_deref(), json, |run| {
+    with_run("grid", a.common.run_name.as_deref(), a.common.group.as_deref(), false, json, |run| {
         let vps_s = a.viewports.clone().map(|s| config::list_of(&json!(s))).filter(|v| !v.is_empty())
             .unwrap_or_else(|| { let d = config::get().list("viewports"); if d.is_empty() { vec!["375x667".into(), "768x1024".into(), "1280x800".into()] } else { d } });
         let vps: Vec<(u32, u32)> = vps_s.iter().map(|s| parse_wh(s.trim())).collect::<Result<_>>()?;
@@ -716,17 +731,18 @@ fn shot_of(v: &Value) -> Shot {
 
 pub fn snap(a: SnapArgs) -> Result<i32> {
     let json = a.common.json;
-    with_run("snap", a.common.run_name.as_deref(), json, |run| {
+    with_run("snap", a.common.run_name.as_deref(), a.common.group.as_deref(), false, json, |run| {
         let (w, h) = parse_wh(&viewport_of(&a.common))?;
         let url = config::resolve_url(&a.url)?;
         let auth = auth::prepare(&a.common.auth, run)?;
-        let mut spec = single_spec(&a.common, "snap", &url, w, h, json!({"selector": a.selector, "dom": a.dom, "interactive": a.interactive, "depth": a.depth, "max_chars": a.max_chars}))?;
+        let mut spec = single_spec(&a.common, "snap", &url, w, h, json!({"selector": a.selector, "nth": a.nth, "dom": a.dom, "interactive": a.interactive, "depth": a.depth, "max_chars": a.max_chars}))?;
         attach_auth(&mut spec, &a.common, &auth);
         let mut warnings: Vec<String> = auth.as_ref().map(|x| x.warnings.clone()).unwrap_or_default();
         let mut v = submit_auth(run, spec, &[], &auth, &mut warnings)?;
         merge_warnings(&mut warnings, &v["warnings"]);
         let st = shot_of(&v);
         let mut code = verdict(&a.common, std::slice::from_ref(&st), &mut warnings);
+        if v["failed"]["kind"] == "step" { code = EXIT_CHECK; }
         if v["failed"]["kind"] == "auth_stale" { code = EXIT_PAGE; }
         finalize_auth(&auth, &a.common, code, &mut warnings);
         v["warnings"] = json!(warnings);
@@ -736,14 +752,14 @@ pub fn snap(a: SnapArgs) -> Result<i32> {
         if json {
             return Ok(run.finish(v, code, true));
         }
-        println!("# {} (status {}, {} символов{})", v["title"].as_str().unwrap_or(""), v["status"],
+        outln!("# {} (status {}, {} символов{})", v["title"].as_str().unwrap_or(""), v["status"],
             v["chars"], if v["truncated"].as_bool() == Some(true) { ", ОБРЕЗАНО" } else { "" });
-        println!("{}", v["text"].as_str().unwrap_or(""));
+        outln!("{}", v["text"].as_str().unwrap_or(""));
         if let Some(scrollable) = v["scrollable"].as_array().filter(|a| !a.is_empty()) {
             let hints: Vec<String> = scrollable.iter().map(|s| format!("{} ({}/{}, scrollTop={})", s["selector"].as_str().unwrap_or(""), s["height"], s["scroll_height"], s["top"])).collect();
             eprintln!("vt: внутренний скролл: {}. Виртуализированный список может показывать только текущий срез.", hints.join("; "));
         }
-        if let Some(m) = v["failed"]["message"].as_str() { println!("ОШИБКА: {m}"); }
+        if let Some(m) = v["failed"]["message"].as_str() { outln!("ОШИБКА: {m}"); }
         if !warnings.is_empty() { eprintln!("vt: warnings: {}", warnings.join("; ")); }
         Ok(run.finish_quiet(v, code))
     })
@@ -751,14 +767,14 @@ pub fn snap(a: SnapArgs) -> Result<i32> {
 
 pub fn check(a: CheckArgs) -> Result<i32> {
     let json = a.common.json;
-    with_run("check", a.common.run_name.as_deref(), json, |run| {
+    with_run("check", a.common.run_name.as_deref(), a.common.group.as_deref(), false, json, |run| {
         let (w, h) = parse_wh(&viewport_of(&a.common))?;
         let url = config::resolve_url(&a.url)?;
         let name = &a.name;
         let base = format!("{}/{}.png", a.baseline_dir, name);
         let cur = run.p(&format!("shots/{name}.png"));
         let auth = auth::prepare(&a.common.auth, run)?;
-        let cap = capture(run, &[Item { url, w, h, selector: a.selector.clone(), full: a.full, out: cur.clone(), ..Default::default() }], &a.common, 1.0, false, &auth, json!({}))?;
+        let cap = capture(run, &[Item { url, w, h, selector: a.selector.clone(), nth: a.nth, full: a.full, out: cur.clone(), ..Default::default() }], &a.common, 1.0, false, &auth, json!({}))?;
         let mut warnings = cap.warnings;
         let s = cap.shots.into_iter().next().context("пустой результат")?;
         let pcode = verdict(&a.common, std::slice::from_ref(&s), &mut warnings);
@@ -811,7 +827,7 @@ pub fn check(a: CheckArgs) -> Result<i32> {
 /// vt lint / vt a11y: нарушения + кадр с рамками вокруг них. exit 1, если нарушения есть.
 pub fn inspect(a: InspectArgs, what: &str, selector: Option<String>) -> Result<i32> {
     let json = a.common.json;
-    with_run(what, a.common.run_name.as_deref(), json, |run| {
+    with_run(what, a.common.run_name.as_deref(), a.common.group.as_deref(), false, json, |run| {
         let (w, h) = parse_wh(&viewport_of(&a.common))?;
         let url = config::resolve_url(&a.url)?;
         let auth = auth::prepare(&a.common.auth, run)?;

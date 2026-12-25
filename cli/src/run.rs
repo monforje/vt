@@ -12,6 +12,8 @@ pub struct Run {
     /// Путь от cwd: `.vt/runs/<id>`
     pub dir: String,
     pub cmd: String,
+    group: Option<String>,
+    agent: bool,
     start: Instant,
     pub mode: std::cell::RefCell<String>,
 }
@@ -66,21 +68,24 @@ fn update_latest(pointer: &Path, tmp: &Path, id: &str) -> std::io::Result<()> {
 }
 
 impl Run {
-    pub fn new(cmd: &str, name: Option<&str>) -> Result<Run> {
+    pub fn new(cmd: &str, name: Option<&str>, group: Option<&str>, agent: bool) -> Result<Run> {
         ensure_vt()?;
+        let group = group.map(String::from).or_else(|| std::env::var("VT_RUN_GROUP").ok().filter(|s| !s.is_empty()));
+        if group.as_ref().is_some_and(|g| g.trim().is_empty()) { return Err(usage("нужна непустая группа")); }
         let rnd = (SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0) ^ (std::process::id() << 8)) & 0xffff;
         let id = match name {
             Some(n) => n.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' { c } else { '-' }).collect(),
             None => format!("{}-{cmd}-{rnd:04x}", stamp()),
         };
-        if matches!(id.as_str(), "" | "." | "..") { return Err(usage("некорректное имя прогона")); }
+        if matches!(id.as_str(), "" | "." | ".." | "latest") { return Err(usage("некорректное имя прогона")); }
         let dir = format!(".vt/runs/{id}");
-        std::fs::create_dir_all(&dir).map_err(|e| infra(format!("не могу создать {dir}: {e}")))?;
+        std::fs::create_dir_all(".vt/runs")?;
+        std::fs::create_dir(&dir).map_err(|e| usage(format!("не могу создать новый прогон {dir}: {e}")))?;
         // Best effort: атомарная подмена ссылки (Unix) или текстового указателя (Windows).
         let tmp = format!(".vt/.latest-{}-{}", std::process::id(), ts());
         let _ = update_latest(Path::new(".vt/latest"), Path::new(&tmp), &id);
         prune(&id);
-        Ok(Run { id, dir, cmd: cmd.into(), start: Instant::now(), mode: std::cell::RefCell::new(String::new()) })
+        Ok(Run { id, dir, group, agent, cmd: cmd.into(), start: Instant::now(), mode: std::cell::RefCell::new(String::new()) })
     }
 
     /// Путь внутри каталога прогона (относительно cwd).
@@ -89,8 +94,10 @@ impl Run {
     /// Дополняет результат полями vt/1, пишет manifest.json и печатает. Возвращает код выхода.
     pub fn finish(&self, v: Value, code: i32, json: bool) -> i32 {
         let v = self.build(v, code);
-        if json {
-            println!("{v}");
+        if self.agent {
+            outln!("{}", summary(&v));
+        } else if json {
+            outln!("{v}");
         } else {
             let mut h = v.clone();
             let ho = h.as_object_mut().unwrap();
@@ -110,6 +117,7 @@ impl Run {
         o.insert("schema".into(), json!("vt/1"));
         o.insert("run_id".into(), json!(self.id));
         o.insert("cmd".into(), json!(self.cmd));
+        if let Some(g) = &self.group { o.insert("group".into(), json!(g)); }
         o.insert("ok".into(), json!(code == 0));
         o.insert("exit".into(), json!(exit_name(code)));
         o.insert("exit_code".into(), json!(code));
@@ -122,6 +130,43 @@ impl Run {
         }
         v
     }
+}
+
+pub fn set_latest(id: Option<&str>) -> Result<()> {
+    let pointer = Path::new(".vt/latest");
+    if let Some(id) = id {
+        update_latest(pointer, &PathBuf::from(format!(".vt/.latest-{}-{}", std::process::id(), ts())), id)?;
+    } else if pointer.is_symlink() || pointer.is_file() { std::fs::remove_file(pointer)?; }
+    Ok(())
+}
+
+/// Одна строка для агента. Полный vt/1 (включая логи, DOM, контекст) остаётся на диске.
+pub fn summary(v: &Value) -> Value {
+    let mut out = json!({"ok": v["ok"], "exit": v["exit"], "run": v["run_id"], "run_dir":v["run_dir"],
+        "warnings":v["warnings"], "http_errors": v["http_errors"].as_u64().unwrap_or(0),
+        "failed_requests":v["failed_requests"].as_u64().unwrap_or(0),
+        "console_errors": v["console_error_count"].as_u64().unwrap_or_else(|| v["console_errors"].as_array().map_or(0, Vec::len) as u64)});
+    for k in ["group","session","error","stopped","progress","reason"] {
+        if let Some(x) = v.get(k) { out[k] = x.clone(); }
+    }
+    if let Some(ops) = v["operations"].as_array() {
+        out["operations"] = json!(ops.iter().rev().take(5).rev().collect::<Vec<_>>());
+    }
+    if let Some(f) = v.get("failed").filter(|f| f.is_object()) {
+        let mut f = f.clone();
+        if let Some(o) = f.as_object_mut() { o.remove("visible_on_page"); o.remove("url"); }
+        out["failed"] = f;
+    }
+    if let Some(soft) = v["soft_failures"].as_array() {
+        out["soft_failures"] = json!(soft.iter().take(3).map(|s| {
+            let mut s = s.clone();
+            if let Some(o) = s.as_object_mut() { o.remove("candidates"); }
+            s
+        }).collect::<Vec<_>>());
+    }
+    let shots: Vec<_> = v["artifacts"].as_array().into_iter().flatten().filter(|a| a["kind"] == "shot").map(|a| &a["file"]).collect();
+    if !shots.is_empty() { out["shots"] = json!(shots); }
+    out
 }
 
 /// Автоуборка: держим последние VT_KEEP_RUNS (по умолчанию 200) прогонов, старые удаляем. 0 — не трогать.
@@ -167,6 +212,17 @@ mod tests {
         assert_eq!(read_latest(&pointer), Some(root.join("runs/second")));
         std::fs::remove_file(pointer).unwrap();
         std::fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn summary_preserves_failure_context() {
+        let m = json!({"ok":false,"run_id":"test","failed":{"actor":"staff","step":2,"reason":"element_disabled",
+            "visible_on_page":["a"],"url":"https://example.test/private"},"warnings":["auth_stale"]});
+        let v = summary(&m);
+        assert_eq!(v["run"], "test");
+        assert_eq!(v["failed"], json!({"actor":"staff","step":2,"reason":"element_disabled"}));
+        assert_eq!(v["warnings"], m["warnings"]);
+        assert_eq!(summary(&error_manifest("flow", 2, "bad key"))["error"], "bad key");
     }
 
     #[test]

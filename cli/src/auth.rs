@@ -26,9 +26,13 @@ pub fn resolve(arg: &str) -> String {
 }
 
 pub fn prepare(arg: &Option<String>, run: &Run) -> Result<Option<Auth>> {
+    prepare_for(arg, run, "")
+}
+
+pub fn prepare_for(arg: &Option<String>, run: &Run, prefix: &str) -> Result<Option<Auth>> {
     let Some(a) = arg else { return Ok(None) };
     let dest = resolve(a);
-    let staged_out = run.p("auth-out.json");
+    let staged_out = run.p(&format!("{prefix}auth-out.json"));
     let mut warnings = Vec::new();
     let p = Path::new(&dest);
     let mut staged_in = None;
@@ -43,7 +47,7 @@ pub fn prepare(arg: &Option<String>, run: &Run) -> Result<Option<Auth>> {
         if !cookies.is_empty() && persistent.len() == cookies.len() && persistent.iter().all(|e| *e < now) {
             warnings.push(format!("auth_cookies_expired: все cookie в {dest} истекли"));
         }
-        let staged = run.p("auth-in.json");
+        let staged = run.p(&format!("{prefix}auth-in.json"));
         std::fs::write(&staged, &text)?;
         #[cfg(unix)]
         { use std::os::unix::fs::PermissionsExt; let _ = std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o600)); }
@@ -52,6 +56,13 @@ pub fn prepare(arg: &Option<String>, run: &Run) -> Result<Option<Auth>> {
         eprintln!("vt: --auth {dest} ещё нет — прогон стартует без сессии; при успехе состояние будет сохранено");
     }
     Ok(Some(Auth { name: a.clone(), profile: crate::config::get().profile(a).cloned(), dest, existed, staged_in, staged_out, warnings }))
+}
+
+impl Drop for Auth {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(self.staged_in_path());
+        let _ = std::fs::remove_file(&self.staged_out);
+    }
 }
 
 impl Auth {

@@ -53,28 +53,92 @@ fn dur_secs(s: &str) -> Result<u64> {
     crate::config::secs(&json!(s)).ok_or_else(|| usage(format!("--older {s}: нужен формат 7d / 12h / 30m")))
 }
 
-pub fn gc(keep: usize, older: Option<String>, dry: bool, images: bool, json_out: bool) -> Result<i32> {
+fn manifest(path: &Path) -> Option<Value> {
+    serde_json::from_slice(&std::fs::read(path.join("manifest.json")).ok()?).ok()
+}
+
+fn directories() -> Vec<(std::time::SystemTime, PathBuf)> {
+    let mut list: Vec<_> = std::fs::read_dir(".vt/runs").into_iter().flatten().flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|e| (e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), e.path())).collect();
+    list.sort_by(|a, b| b.cmp(a));
+    list
+}
+
+pub fn runs(group: Option<String>, limit: usize, json_out: bool) -> Result<i32> {
+    let rows: Vec<Value> = directories().iter().filter_map(|(_, p)| manifest(p))
+        .filter(|v| group.as_ref().is_none_or(|g| v["group"].as_str() == Some(g)))
+        .take(limit).map(|v| json!({"run_id":v["run_id"], "cmd":v["cmd"], "group":v["group"], "exit":v["exit"],
+            "duration_ms":v["duration_ms"], "run_dir":v["run_dir"]})).collect();
+    emit(&json!({"runs": rows}), json_out);
+    Ok(0)
+}
+
+#[derive(clap::Args)]
+pub struct Inspect {
+    /// Только ошибка и soft-сбои
+    #[arg(long)] error: bool,
+    /// Снимки прогона
+    #[arg(long)] shots: bool,
+    /// Последние N шагов
+    #[arg(long)] steps: Option<usize>,
+    /// Ошибки HTTP и сети
+    #[arg(long)] network_errors: bool,
+    /// Журнал консоли
+    #[arg(long)] console: bool,
+    #[arg(long)] json: bool,
+}
+
+pub fn inspect(id: &str, a: Inspect) -> Result<i32> {
+    let dir = run_path(id)?;
+    let v = manifest(&dir).ok_or_else(|| usage(format!("нет манифеста прогона {id}")))?;
+    let mut out = json!({"run_id":v["run_id"],"run_dir":v["run_dir"],"exit":v["exit"]});
+    if !(a.error || a.shots || a.steps.is_some() || a.network_errors || a.console) { out = crate::run::summary(&v); }
+    if a.error {
+        for key in ["error","failed","soft_failures","warnings","reason"] {
+            if let Some(value) = v.get(key) { out[key] = value.clone(); }
+        }
+    }
+    if a.shots { out["shots"] = json!(v["artifacts"].as_array().into_iter().flatten().filter(|a| a["kind"] == "shot").collect::<Vec<_>>()); }
+    if let Some(n) = a.steps {
+        let steps = v["steps"].as_array().map_or(&[][..], |s| &s[s.len().saturating_sub(n)..]);
+        out["steps"] = json!(steps);
+    }
+    if a.network_errors {
+        out["network_errors"] = json!(jsonl(&dir.join("network.jsonl")).into_iter().filter(|e| e["status"].as_u64().unwrap_or(0) >= 400 || (e["error"].is_string() && e["aborted"] != true)).collect::<Vec<_>>());
+    }
+    if a.console { out["console"] = jsonl(&dir.join("console.jsonl")).into(); }
+    emit(&out, a.json);
+    Ok(0)
+}
+
+pub fn gc(keep: Option<usize>, older: Option<String>, group: Option<String>, dry: bool, images: bool, json_out: bool) -> Result<i32> {
+    if group.as_ref().is_some_and(|g| g.trim().is_empty()) { return Err(usage("нужна непустая группа")); }
     let older = older.map(|o| dur_secs(&o)).transpose()?;
-    let runs = Path::new(".vt/runs");
-    let latest = crate::run::latest_path().and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()));
-    let mut list: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(runs).map(|r| r.flatten().filter(|e| e.path().is_dir())
-        .map(|e| (e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), e.path())).collect()).unwrap_or_default();
-    list.sort_by(|a, b| b.0.cmp(&a.0));
+    let keep = keep.unwrap_or_else(|| if group.is_none() { 20 } else if older.is_some() { usize::MAX } else { 0 });
+    let latest = crate::run::latest_path();
+    let all = directories();
+    let list: Vec<_> = all.iter().filter(|(_, p)| group.as_ref().is_none_or(|g| {
+        manifest(p).is_some_and(|v| v["group"].as_str() == Some(g) && v["run_id"].as_str() == p.file_name().and_then(|x| x.to_str()))
+    })).collect();
     let now = std::time::SystemTime::now();
     let mut removed = Vec::new();
     let mut freed = 0u64;
-    for (i, (t, p)) in list.iter().enumerate() {
+    for (i, (t, p)) in list.iter().copied().enumerate() {
         let age = now.duration_since(*t).map(|d| d.as_secs()).unwrap_or(0);
-        let name = p.file_name().map(|n| n.to_string_lossy().to_string());
-        if name == latest { continue; }
+        if (group.is_none() && latest.as_ref() == Some(p)) || p.join(".alive").exists() { continue; }
         if i >= keep || older.map(|o| age > o).unwrap_or(false) {
             freed += dir_size(p);
             removed.push(p.display().to_string());
-            if !dry { let _ = std::fs::remove_dir_all(p); }
+            if !dry { std::fs::remove_dir_all(p)?; }
         }
     }
     // сироты: контейнеры vt без живого клиента
-    if !dry { docker::reap_orphans(); }
+    if !dry && group.is_none() { docker::reap_orphans(); }
+    if !dry && latest.as_ref().is_some_and(|p| removed.contains(&p.display().to_string())) && crate::run::latest_path() == latest {
+        let next = all.iter().find(|(_, p)| p.is_dir() && p.join("manifest.json").is_file());
+        crate::run::set_latest(next.and_then(|(_, p)| p.file_name()?.to_str()))?;
+    }
     let mut imgs = Vec::new();
     if images {
         let keep_tags = [docker::tag(), docker::latest()];
@@ -86,18 +150,18 @@ pub fn gc(keep: usize, older: Option<String>, dry: bool, images: bool, json_out:
         }
     }
     let v = json!({"dry_run": dry, "runs_removed": removed.len(), "runs_kept": list.len() - removed.len(), "freed_mb": (freed as f64 / 1048576.0 * 10.0).round() / 10.0,
-        "images_removed": imgs, "removed": removed.iter().take(10).collect::<Vec<_>>()});
+        "images_removed": imgs, "removed": removed});
     emit(&v, json_out);
     Ok(0)
 }
 
 fn dir_size(p: &Path) -> u64 {
-    std::fs::read_dir(p).map(|r| r.flatten().map(|e| { let m = e.metadata(); if e.path().is_dir() { dir_size(&e.path()) } else { m.map(|m| m.len()).unwrap_or(0) } }).sum()).unwrap_or(0)
+    std::fs::read_dir(p).map(|r| r.flatten().map(|e| { if e.path().is_symlink() { return 0; } let m = e.metadata(); if e.path().is_dir() { dir_size(&e.path()) } else { m.map(|m| m.len()).unwrap_or(0) } }).sum()).unwrap_or(0)
 }
 
-fn run_path(s: &str) -> Result<PathBuf> {
+pub fn run_path(s: &str) -> Result<PathBuf> {
     let missing = || usage(format!("прогон {s} не найден (id из .vt/runs, путь или latest)"));
-    let p = if s == "latest" { crate::run::latest_path().ok_or_else(missing)? } else if Path::new(s).is_dir() { PathBuf::from(s) } else { PathBuf::from(format!(".vt/runs/{s}")) };
+    let p = if s == "latest" { crate::run::latest_path().ok_or_else(missing)? } else if Path::new(s).components().count() == 1 && Path::new(".vt/runs").join(s).is_dir() { Path::new(".vt/runs").join(s) } else { PathBuf::from(s) };
     let p = std::fs::canonicalize(&p).map_err(|_| missing())?;
     Ok(p)
 }
@@ -132,7 +196,7 @@ fn console_keys(dir: &Path) -> BTreeSet<String> {
 pub fn diff_run(a: String, b: String, tol: u8, max_diff: f64, json_out: bool) -> Result<i32> {
     // пути — до создания прогона: Run::new перенаправит .vt/latest на сам diff-run
     let (pa, pb) = (run_path(&a)?, run_path(&b)?);
-    with_run("diff-run", None, json_out, |run| {
+    with_run("diff-run", None, None, false, json_out, |run| {
         let (mut sa, mut sb) = (BTreeSet::new(), BTreeSet::new());
         pngs(&pa, &pa.join("shots"), &mut sa);
         pngs(&pb, &pb.join("shots"), &mut sb);

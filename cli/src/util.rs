@@ -75,10 +75,22 @@ pub fn est_tokens(w: u32, h: u32) -> u32 {
     (w * h / 750.0).round() as u32
 }
 
+pub fn write_stdout(args: std::fmt::Arguments<'_>) {
+    use std::io::{self, Write};
+    let mut stdout = io::stdout().lock();
+    if let Err(e) = stdout.write_fmt(args).and_then(|_| stdout.flush()) {
+        // head закрыл канал. Даём команде закончить уборку и вернуть свой код.
+        if e.kind() != io::ErrorKind::BrokenPipe {
+            let _ = writeln!(io::stderr(), "vt: stdout: {e}");
+            std::process::exit(crate::errors::EXIT_INFRA);
+        }
+    }
+}
+
 /// Вывод результата: `--json` — одна строка JSON, иначе читаемые `ключ: значение`.
 pub fn emit(v: &Value, json: bool) {
     if json {
-        println!("{v}");
+        outln!("{v}");
     } else {
         human(v, 0);
     }
@@ -99,32 +111,32 @@ fn human(v: &Value, ind: usize) {
             for (k, val) in m {
                 match val {
                     Value::Object(_) => {
-                        println!("{pad}{k}:");
+                        outln!("{pad}{k}:");
                         human(val, ind + 1);
                     }
                     Value::Array(a) if a.iter().any(|x| x.is_object()) => {
-                        println!("{pad}{k}:");
+                        outln!("{pad}{k}:");
                         for item in a {
                             if let Value::Object(o) = item {
                                 let line: Vec<String> = o.iter().map(|(k, v)| format!("{k}={}", scalar(v))).collect();
-                                println!("{pad}  - {}", line.join(" "));
+                                outln!("{pad}  - {}", line.join(" "));
                             } else {
-                                println!("{pad}  - {}", scalar(item));
+                                outln!("{pad}  - {}", scalar(item));
                             }
                         }
                     }
-                    Value::Array(a) => println!("{pad}{k}: {}", a.iter().map(scalar).collect::<Vec<_>>().join(", ")),
+                    Value::Array(a) => outln!("{pad}{k}: {}", a.iter().map(scalar).collect::<Vec<_>>().join(", ")),
                     Value::String(s) if s.contains('\n') => {
-                        println!("{pad}{k}:");
+                        outln!("{pad}{k}:");
                         for l in s.lines() {
-                            println!("{pad}  {l}");
+                            outln!("{pad}  {l}");
                         }
                     }
-                    other => println!("{pad}{k}: {}", scalar(other)),
+                    other => outln!("{pad}{k}: {}", scalar(other)),
                 }
             }
         }
-        other => println!("{pad}{}", scalar(other)),
+        other => outln!("{pad}{}", scalar(other)),
     }
 }
 

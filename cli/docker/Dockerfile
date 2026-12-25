@@ -48,7 +48,9 @@ RUN curl -fsSL "https://github.com/grafana/k6/releases/download/v${K6_VERSION}/k
 
 COPY lib/ /usr/local/lib/vt/
 
-ENV HOME=/tmp \
+# В локали C Chromium пропускает при upload пути с нелатинскими символами.
+ENV LANG=C.UTF-8 \
+    HOME=/tmp \
     NODE_PATH=/usr/local/lib/node_modules \
     CHROME_PATH=/opt/chrome/chrome-headless-shell \
     K6_BROWSER_EXECUTABLE_PATH=/opt/chrome/chrome-headless-shell \

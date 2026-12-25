@@ -79,7 +79,7 @@ async function highlight(page: any, list: any[]) {
   let n = 0;
   for (const h of list || []) {
     const o = typeof h === 'string' ? { selector: h } : h;
-    const bb = await page.locator(o.selector).first().boundingBox({ timeout: 3000 }).catch(() => null);
+    const bb = await locator(page, o).boundingBox({ timeout: 3000 }).catch(() => null);
     if (!bb) { missing.push(o.selector); continue; }
     const [sx, sy] = await page.evaluate(() => [window.scrollX, window.scrollY]);
     found.push({ selector: o.selector, label: o.label === false || spec.no_numbers ? '' : String(o.label ?? ++n), color: o.color || '#e11d48',
@@ -106,8 +106,11 @@ async function highlight(page: any, list: any[]) {
 }
 // Область вокруг элемента (+pad) в координатах документа, обрезанная по размерам страницы.
 async function cropClip(page: any, selector: string, pad = 40) {
-  const bb = await page.locator(selector).first().boundingBox({ timeout: 5000 }).catch(() => null);
-  if (!bb) throw new Error(`crop_around: элемент не найден: ${selector}`);
+  const bb = await locator(page, norm(selector)).boundingBox({ timeout: 5000 }).catch((e:any) => {
+    if (e.name === 'TimeoutError') return null;
+    throw e;
+  });
+  if (!bb) return null;
   const [sx, sy, pw, ph] = await page.evaluate(() => [scrollX, scrollY, document.documentElement.scrollWidth, document.documentElement.scrollHeight]);
   const x = Math.max(0, Math.floor(bb.x + sx - pad)), y = Math.max(0, Math.floor(bb.y + sy - pad));
   return { x, y, width: Math.max(1, Math.min(pw - x, Math.ceil(bb.width + 2 * pad))), height: Math.max(1, Math.min(ph - y, Math.ceil(bb.height + 2 * pad))) };
@@ -275,6 +278,17 @@ async function newCtx(browser: any, o: any) {
     ...(st ? { storageState: st } : {}),
   };
   if (spec.headers) opts.extraHTTPHeaders = spec.headers;
+  // При обрыве ответа Chromium может незаметно повторить POST на старом
+  // HTTP/1.1-соединении. Не даём предыдущему запросу оставить такой сокет.
+  // Тело отправляет сам браузер: в копии для route.fetch нет байтов файлов
+  // из multipart. При HTTP/2 Chromium сам исключает Connection из заголовков.
+  if (spec.guard_writes) {
+    const headers = { ...spec.headers };
+    for (const name of Object.keys(headers)) {
+      if (name.toLowerCase() === 'connection') delete headers[name];
+    }
+    opts.extraHTTPHeaders = { ...headers, Connection: 'close' };
+  }
   if (spec.offline) opts.offline = true;
   if (spec.video) opts.recordVideo = { dir: path.join(runDir(), 'video'), size: { width: o.w, height: o.h } };
   const ctx = await browser.newContext(opts);
@@ -292,30 +306,41 @@ async function newCtx(browser: any, o: any) {
 }
 
 const cap = (list: any[], x: any, n = 20) => { if (list.length < n) list.push(x); };
-function trackDiag(page: any, item?: number) {
-  const diag: any = { console_errors: [], failed_requests: 0, http_errors: 0, aborted_requests: 0, http_error_list: [], failed_list: [] };
-  const tag = () => (item !== undefined ? { item } : { step: curStep });
-  page.on('console', (m: any) => {
+const emptyDiag = () => ({ console_errors: [], failed_requests: 0, http_errors: 0, aborted_requests: 0, http_error_list: [], failed_list: [] });
+function trackDiag(page: any, item?: number, diag: any = emptyDiag(), actor?: string) {
+  const tag = () => (item !== undefined ? { item } : { step: curStep, ...(actor ? {actor} : {}) });
+  const listeners: any[] = [];
+  const on = (event:string, fn:any) => { page.on(event, fn); listeners.push([event, fn]); };
+  page.__vtDetach = () => { for (const [event, fn] of listeners) page.off(event, fn); delete page.__vtDetach; };
+  on('console', (m: any) => {
     const level = m.type();
     if (level === 'error' && diag.console_errors.length < 3) diag.console_errors.push(m.text().slice(0, 200));
     if (level === 'error' || level === 'warning') logCon({ t: Date.now(), ...tag(), level, text: m.text().slice(0, 1000), source: m.location()?.url || '' });
   });
-  page.on('pageerror', (e: any) => {
+  on('pageerror', (e: any) => {
     if (diag.console_errors.length < 3) diag.console_errors.push(String(e.message).slice(0, 200));
     logCon({ t: Date.now(), ...tag(), level: 'pageerror', text: String(e.stack || e.message).slice(0, 1500) });
     diag.__newConsole = (diag.__newConsole || 0) + 1;
   });
-  page.on('request', (r: any) => { r.__t = Date.now(); });
-  page.on('requestfailed', (r: any) => {
+  on('request', (r: any) => {
+    r.__t = Date.now();
+    r.__vt = tag();
+    if (item === undefined && !/^(GET|HEAD|OPTIONS)$/.test(r.method())) {
+      r.__op = { ...r.__vt, method:r.method(), path:pathOf(r.url()), outcome:'unknown' };
+      (diag.operations ??= []).push(r.__op);
+    }
+  });
+  on('requestfailed', (r: any) => {
     const error = r.failure()?.errorText || '';
     const aborted = /ERR_ABORTED|aborted|cancel/i.test(error);
-    logNet({ t: Date.now(), ...tag(), method: r.method(), url: r.url().slice(0, 500), type: r.resourceType(), error, aborted, ms: Date.now() - (r.__t || Date.now()) });
+    logNet({ t: Date.now(), ...(r.__vt || tag()), method: r.method(), url: r.url().slice(0, 500), type: r.resourceType(), error, aborted, ms: Date.now() - (r.__t || Date.now()) });
     if (aborted) { diag.aborted_requests++; return; } // отменённые запросы — не сбои
     diag.failed_requests++; cap(diag.failed_list, { method: r.method(), url: r.url().slice(0, 200), error });
   });
-  page.on('response', (r: any) => {
+  on('response', (r: any) => {
     const q = r.request();
-    logNet({ t: Date.now(), ...tag(), method: q.method(), url: r.url().slice(0, 500), status: r.status(), type: q.resourceType(), ms: Date.now() - (q.__t || Date.now()) });
+    if (q.__op) Object.assign(q.__op, { status:r.status(), outcome:'response' });
+    logNet({ t: Date.now(), ...(q.__vt || tag()), method: q.method(), url: r.url().slice(0, 500), status: r.status(), type: q.resourceType(), ms: Date.now() - (q.__t || Date.now()) });
     if (r.status() >= 400) { diag.http_errors++; cap(diag.http_error_list, { method: q.method(), url: r.url().slice(0, 200), status: r.status(), type: q.resourceType() }); }
   });
   return diag;
@@ -341,7 +366,7 @@ async function ready(page: any, warnings: string[], o: any = {}) {
     if (!ok) warnings.push(`not_ready: ${r.not} не исчез за ${t / 1000} с`);
   }
   if (r.selector) {
-    const ok = await page.locator(r.selector).first().waitFor({ state: 'visible', timeout: t }).then(() => true, () => false);
+    const ok = await page.locator(r.selector).filter({visible:true}).first().waitFor({ state: 'visible', timeout: t }).then(() => true, () => false);
     if (!ok) warnings.push(`not_ready: ${r.selector} не появился за ${t / 1000} с`);
   }
   await page.evaluate(async () => { try { await (document as any).fonts.ready; } catch {} await new Promise(res => requestAnimationFrame(() => requestAnimationFrame(res))); }).catch(() => {});
@@ -357,14 +382,51 @@ async function pageState(page: any, warnings: string[]) {
 // Снимок: элемент / кроп вокруг элемента / окно / вся страница. --full учитывает внутренний скролл (прокручивается main, а не документ).
 async function shoot(page: any, o: any, out: string, warnings: string[]) {
   const base = { path: out, animations: 'disabled', caret: 'hide', timeout: 15000 };
-  if (o.selector) return page.locator(o.selector).first().screenshot(base);
-  if (o.crop_around) {
-    const clip = await cropClip(page, o.crop_around, o.pad).catch(() => null);
-    if (clip) return page.screenshot({ ...base, fullPage: true, clip });
-    warnings.push(`crop_target_missing: ${o.crop_around} (снят экран целиком)`);
-    return page.screenshot(base);
+  // Прямоугольники в пикселях файла, с началом в левом верхнем углу кадра.
+  async function frame(options: any, element?: any) {
+    const result: any = {};
+    if (o.anchors) {
+      const [sx, sy, scale] = await page.evaluate(() => [scrollX, scrollY, devicePixelRatio]);
+      const origin = element ? await element.boundingBox() :
+        options.fullPage ? {x:(options.clip?.x || 0) - sx, y:(options.clip?.y || 0) - sy} : {x:0, y:0};
+      if (!origin) throw tagged('step', 'элемент снимка скрыт');
+      result.anchors = Object.create(null);
+      result.anchor_units = 'image_px';
+      for (const [key, value] of Object.entries(o.anchors)) {
+        const target = norm(value);
+        const l = locator(page, target);
+        if (!(await l.count())) { warnings.push('anchor_missing: ' + key); continue; }
+        const box = await l.boundingBox({timeout:1000}).catch(async (e:any) => { throw await explain(page, target, e); });
+        if (!box) { warnings.push('anchor_missing: ' + key); continue; }
+        result.anchors[key] = { x:Math.round((box.x - origin.x) * scale), y:Math.round((box.y - origin.y) * scale),
+          w:Math.round(box.width * scale), h:Math.round(box.height * scale) };
+      }
+    }
+    if (element) await element.screenshot(base);
+    else await page.screenshot({ ...base, ...options });
+    if (result.anchors) {
+      const {w,h} = pngSize(out);
+      for (const [key, b] of Object.entries<any>(result.anchors)) {
+        if (b.x >= w || b.y >= h || b.x + b.w <= 0 || b.y + b.h <= 0) {
+          delete result.anchors[key];
+          warnings.push('anchor_outside: ' + key);
+        }
+      }
+    }
+    return result;
   }
-  if (!o.full) return page.screenshot(base);
+  if (o.selector) {
+    const element = locator(page, o);
+    if (o.anchors) await element.scrollIntoViewIfNeeded();
+    return frame({}, element);
+  }
+  if (o.crop_around) {
+    const clip = await cropClip(page, o.crop_around, o.pad);
+    if (clip) return frame({fullPage:true, clip});
+    warnings.push('crop_target_missing: ' + o.crop_around + ' (снят экран целиком)');
+    return frame({});
+  }
+  if (!o.full) return frame({});
   const inner = await page.evaluate(() => {
     const de = document.documentElement;
     if (de.scrollHeight > innerHeight + 2) return null; // прокручивается документ — штатный fullPage справится
@@ -377,13 +439,13 @@ async function shoot(page: any, o: any, out: string, warnings: string[]) {
     }
     return best ? { extra: best.scrollHeight - best.clientHeight, tag: best.tagName.toLowerCase() + (best.id ? '#' + best.id : '') } : null;
   });
-  if (!inner) return page.screenshot({ ...base, fullPage: true });
+  if (!inner) return frame({fullPage:true});
   const vp = page.viewportSize();
   const h = Math.min(vp.height + inner.extra, 16000);
   warnings.push(`inner_scroll_container: ${inner.tag} (окно растянуто до ${h}px на время снимка)`);
   await page.setViewportSize({ width: vp.width, height: h });
   await page.evaluate(() => new Promise(res => requestAnimationFrame(() => requestAnimationFrame(res))));
-  try { return await page.screenshot(base); } finally { await page.setViewportSize(vp); }
+  try { return await frame({}); } finally { await page.setViewportSize(vp); }
 }
 
 // Проверка сессии до работы: auth.check из профиля (GET url → ожидаемый код). Протухла — не тратим время на страницы.
@@ -435,6 +497,7 @@ async function shots(browser: any) {
   const results = await pool<any, any>(spec.items, spec.concurrency || 2, async (it: any, i: number) => {
     let o: any;
     try {
+      if (it.nth === null) delete it.nth;
       o = await open(browser, { ...it, traceName: `trace-${i + 1}.zip` }, i);
       const out = safeOut(it.out);
       const { page, diag, status, warnings } = o;
@@ -449,7 +512,8 @@ async function shots(browser: any) {
         highlights: hl.found, highlight_missing: hl.missing };
     } catch (e: any) {
       if (o) o.failed = true;
-      return { url: it.url, error: firstLine(e), kind: kindOf(e), warnings: [] };
+      if (o && it.selector) e = await explain(o.page, it, e);
+      return { url: it.url, error: firstLine(e), kind: kindOf(e), failed:e.details, warnings: [] };
     } finally { if (o) await closeCtx(o.ctx, !!o.failed); }
   });
   return { ok: true, shots: results };
@@ -458,7 +522,7 @@ async function shots(browser: any) {
 const INTERACTIVE = /^\s*- (button|link|textbox|checkbox|radio|combobox|slider|switch|tab|menuitem|searchbox|spinbutton|option)\b/;
 
 function compactDom(root, depthMax) {
-  const KEEP = ['id', 'class', 'role', 'aria-label', 'data-testid', 'href', 'type', 'name', 'placeholder', 'alt', 'for', 'value'];
+  const KEEP = ['id', 'class', 'role', 'aria-label', 'data-testid', 'href', 'type', 'name', 'placeholder', 'alt', 'for'];
   const SKIP = new Set(['script', 'style', 'noscript', 'template', 'svg', 'link', 'meta', 'head']);
   const lines = [];
   const walk = (el, d) => {
@@ -490,7 +554,7 @@ async function snap(browser: any) {
   let failedSnap = false;
   const { ctx, page, status, diag, warnings } = await open(browser, { url: spec.url, w: spec.w, h: spec.h });
   try {
-    const loc = page.locator(spec.selector || 'body').first();
+    const loc = locator(page, { selector: spec.selector || 'body', nth: spec.nth ?? undefined });
     let text;
     if (spec.dom) text = await loc.evaluate(compactDom, spec.depth || 12);
     else {
@@ -500,7 +564,12 @@ async function snap(browser: any) {
     const max = spec.max_chars || 8000, full = text.length;
     if (spec.storage_out && spec.save_state && !warnings.includes('auth_stale')) await ctx.storageState({ path: spec.storage_out }).catch(() => {});
     return { ok: true, url: spec.url, final_url: page.url(), title: await page.title(), status, chars: full, truncated: full > max, text: text.slice(0, max), warnings, ...diag, scrollable: await loc.evaluate(scrollableIn) };
-  } catch (e) { failedSnap = true; throw e; } finally { await closeCtx(ctx, failedSnap); }
+  } catch (e:any) {
+    failedSnap = true;
+    if (spec.selector) e = await explain(page, {...spec, nth:spec.nth ?? undefined}, e);
+    if (e.details) return {ok:false,failed:{...e.details,kind:e.kind,message:firstLine(e)},warnings};
+    throw e;
+  } finally { await closeCtx(ctx, failedSnap); }
 }
 
 // lint / a11y страницы: нарушения + кадр с рамками вокруг них.
@@ -527,37 +596,60 @@ async function inspectMode(browser: any) {
 const esc = (s: any) => String(s ?? '').replace(/[&<>"]/g, (c: string) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' } as any)[c]);
 const norm = (v: any) => (typeof v === 'string' ? { selector: v } : v || {});
 
-// Обычный text= — подстрока с нормализацией пробелов Playwright (включая NBSP).
-// Кавычки, regex и цепочки селекторов оставляем родному движку селекторов.
-function flowLocator(page: any, sel: string) {
-  const text = sel?.startsWith('text=') ? sel.slice(5) : '';
-  return text && !/^["'/]|>>/.test(text) ? page.getByText(text) : page.locator(sel);
-}
-
-async function locatorFailure(e: any, locator: any, selector: string, indexed: boolean) {
-  if (kindOf(e, 'step') !== 'step') return e;
-  const raw = String(e.message || e);
-  const strictCount = raw.match(/strict mode violation:[^\n]*?resolved to (\d+) elements/)?.[1];
-  // Сохраняем число из момента strict mode: DOM мог измениться после ошибки.
-  const count = strictCount ? Number(strictCount) : await locator.count().catch(() => null);
-  const matches = count === null ? '' : `; matched ${count} elements`;
-  const msg = strictCount ? `неоднозначный локатор ${selector}${matches}; уточните селектор или задайте nth` : firstLine(e) + matches;
-  const log = raw.split(/\r?\n/).slice(1).map(s => s.trim().replace(/^(?:\d+\s*×\s*)?-\s*/, ''));
-  const reason = log.filter(s => /intercepts pointer events|element is not |element was detached|outside of the viewport|unexpected value/.test(s)).pop();
-  return tagged('step', `${msg}${reason ? '; ' + reason.slice(0, 250) : ''}${indexed ? `; ${selector} (nth)` : strictCount ? '' : `; ${selector}`}`);
-}
+const { locator, hasText, explain } = require('./locators.cts');
 
 async function guideOut(browser, g, title, shotsDone) {
-  const body = shotsDone.map((s, i) => `<section><h2><span>${i + 1}</span>${esc(s.title || 'Шаг ' + (i + 1))}</h2>`
-    + (s.caption ? `<p>${esc(s.caption)}</p>` : '')
-    + `<img src="data:image/png;base64,${fs.readFileSync(mapPath(s.file)).toString('base64')}"></section>`).join('\n');
-  const html = `<!doctype html><meta charset="utf-8"><title>${esc(title)}</title><style>
-    body{font:15px/1.5 -apple-system,'Segoe UI',Roboto,'DejaVu Sans',sans-serif;color:#111;margin:0}
-    h1{font-size:26px;margin:0 0 24px} section{break-inside:avoid;margin:0 0 28px}
-    h2{font-size:18px;margin:0 0 6px;display:flex;align-items:center;gap:10px}
-    h2 span{background:#e11d48;color:#fff;border-radius:50%;width:26px;height:26px;display:inline-flex;align-items:center;justify-content:center;font-size:14px}
-    p{margin:0 0 10px;white-space:pre-line} img{max-width:100%;border:1px solid #ddd;border-radius:4px}</style>
-    <h1>${esc(title)}</h1>${body}`;
+  const pages = g.pages ?? shotsDone.map((s:any, i:number) => ({
+    title:s.title || 'Шаг ' + (i+1), role:s.actor, shots:[{step:s.step, caption:s.caption}]
+  }));
+  if (!Array.isArray(pages) || !pages.length) throw tagged('usage', 'guide: нужен список pages');
+  const section = (p:any, i:number) => esc(p.title || 'Шаг ' + (i+1));
+  const links = pages.map((p:any,i:number) => '<a href="#p' + i + '">' + (i+1) + '. ' +
+    (p.role ? esc(p.role) + ' · ' : '') + section(p,i) + '</a>').join('');
+  function figure(item:any) {
+    const o = typeof item === 'string' ? {file:item} : item;
+    const found = shotsDone.filter((s:any) => o.step !== undefined ? s.step === o.step :
+      path.basename(mapPath(s.file)) === o.file || s.file === o.file);
+    if (found.length !== 1) throw tagged('usage','guide: нужен один кадр ' + (o.file ?? o.step) + ', найдено ' + found.length);
+    const s = found[0];
+    const data = fs.readFileSync(inside(s.file, 'кадр'));
+    const mime = data[0] === 0xff ? 'jpeg' : 'png';
+    const pins = (o.markers || []).map((key:string,j:number) => {
+      const box = s.anchors?.[key];
+      if (!box || !Number.isFinite(box.x) || !Number.isFinite(box.y)) throw tagged('usage','guide: нет координат ' + key);
+      const x = Math.max(0, Math.min(100, 100 * box.x/s.w));
+      const y = Math.max(0, Math.min(100, 100 * (box.y + box.h/2)/s.h));
+      const left = x >= 7 ? 'calc(' + x + '% - 18px)' : 'calc(' + 100 * (box.x + box.w)/s.w + '% + 18px)';
+      return '<b style="left:clamp(12px,' + left + ',calc(100% - 12px));top:' + y + '%">' + (j+1) + '</b>';
+    }).join('');
+    const caption = o.caption ?? s.caption;
+    return '<figure><div class="frame"><img alt="' + esc(caption || s.title) + '" src="data:image/' + mime + ';base64,' +
+      data.toString('base64') + '">' + pins + '</div>' + (caption ? '<figcaption>' + esc(caption) + '</figcaption>' : '') + '</figure>';
+  }
+  const toc = g.toc ?? !!g.pages;
+  const body = pages.map((p:any, i:number) => {
+    if (!Array.isArray(p.shots) || !p.shots.length) throw tagged('usage','guide: у страницы ' + (i+1) + ' нет shots');
+    const height = Math.max(145, Math.floor(830 / p.shots.length) - 62);
+    return '<section id="p' + i + '" style="--limit:' + height + 'px">' + (toc ? '<a class="back" href="#toc">К оглавлению</a>' : '') +
+      (p.role ? '<small>' + esc(p.role) + '</small>' : '') + '<h2><span>' + (i+1) + '</span>' + section(p,i) + '</h2>' +
+      (p.warning ? '<aside>' + esc(p.warning) + '</aside>' : '') + p.shots.map(figure).join('') + '</section>';
+  }).join('');
+  const html = `<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${esc(title)}</title>
+    <style>
+    body{font:15px/1.5 'DejaVu Sans',sans-serif;color:#192d3e;max-width:900px;margin:auto;padding:24px}
+    h1{font-size:27px;margin:0 0 24px} h2{font-size:20px;margin:6px 0 15px}
+    section{margin:32px 0} figure{margin:14px 0 20px;break-inside:avoid}
+    small,a{color:#006c69} a{text-decoration:underline;text-underline-offset:3px}
+    nav a{display:block;margin:8px 0}.back{float:right;font-size:12px}
+    aside{padding:10px 14px;background:#fff5da;border-left:4px solid #bf7800}
+    .frame{display:inline-block;position:relative;max-width:100%}
+    img{display:block;max-width:100%;outline:1px solid #d2dee5}
+    span,b{background:#006c69;color:white;border-radius:50%;width:28px;height:28px;display:inline-flex;align-items:center;justify-content:center;font-size:14px;margin-right:10px}
+    b{position:absolute;background:#b72e3a;transform:translate(-50%,-50%);box-shadow:0 0 0 2px white}
+    figcaption{font-size:14px;white-space:pre-line}
+    @media print{body{padding:0}img{max-height:var(--limit)}section{margin:0 0 18px;break-inside:avoid}
+      ${g.pages ? (toc ? 'section' : 'section+section') + '{break-before:page}' : ''}}
+    </style><h1 id="toc">${esc(title)}</h1>${toc ? '<nav>' + links + '</nav>' : ''}${body}</html>`;
   const out = safeOut(g.out);
   if (/\.html?$/i.test(g.out)) { fs.writeFileSync(out, html); return g.out; }
   const ctx = await browser.newContext();
@@ -585,12 +677,12 @@ function loadPlugins() {
   return out;
 }
 
-const STEPS = 'goto fill press select check uncheck hover click dblclick type wait wait_for wait_http wait_for_stable scroll_into_view expect_text expect_visible expect_hidden expect_value expect_focused expect_url expect_request expect_no_console_errors expect_no_http_errors set_storage set_viewport set_theme route unroute offline upload eval script save_auth snap shot lint a11y matrix';
+const STEPS = 'actor goto fill press select check uncheck hover click dblclick type wait wait_for wait_http wait_for_stable scroll_into_view expect_text expect_visible expect_hidden expect_value expect_focused expect_url expect_request expect_no_console_errors expect_no_http_errors set_storage set_viewport set_theme route unroute offline upload eval script save_auth snap shot lint a11y matrix';
 const META = new Set(['destructive', 'note', 'soft', 'name', 'timeout', 'on_error']);
 const KNOWN = new Set(STEPS.split(' '));
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 
-async function flow(browser: any) {
+async function flow(browser: any, session?: any) {
   const [w, h] = (spec.viewport || '1280x800').split('x').map(Number);
   const base = envsub(spec.base_url);
   const url = (u: string) => (base ? new URL(u, base.endsWith('/') ? base : base + '/').href.replace(/^(https?:\/\/[^/]+)\/\//, '$1/') : u);
@@ -598,93 +690,94 @@ async function flow(browser: any) {
   const outDir = spec.out_dir || path.join(runDir(), 'shots');
   fs.mkdirSync(runDir(), { recursive: true });
   const plugins = loadPlugins();
-  const ctx = await newCtx(browser, { w, h });
-  let failed: any = null;
-  try {
-    const page = await ctx.newPage();
-    const diag = trackDiag(page);
-    trackPending(page);
+  const hasWrites = (steps:any[]):boolean => steps.some(s => s.destructive || (s.matrix?.steps && hasWrites(s.matrix.steps)));
+  spec.guard_writes = !!session || hasWrites(spec.steps);
+  const tabs: Map<string, any> = session?.tabs || new Map();
+  const diag = emptyDiag();
+  let actor = session?.active || '', page: any, ctx: any, failed: any = null;
+  async function switchTo(name: string) {
+    let entry = tabs.get(name);
+    const profile = name ? spec.actors?.[name] : null;
+    if (!entry) {
+      if (name && !profile) throw tagged('usage', 'неизвестный actor ' + name);
+      const context = await newCtx(browser, { w, h, storageState: profile?.storage_in,
+        traceName: name ? 'trace-' + tabs.size + '.zip' : 'trace.zip' });
+      const tab = await context.newPage();
+      trackPending(tab);
+      entry = { ctx:context, page:tab, auth:profile?.auth || spec.auth };
+      tabs.set(name, entry);
+    } else if (!spec.session_op && (name ? !profile || profile.auth !== entry.auth : spec.auth !== entry.auth)) {
+      throw tagged('usage', 'нельзя менять профиль активной роли ' + name);
+    }
+    actor = name;
+    ({page, ctx} = entry);
+    if (!page.__vtDetach) trackDiag(page, undefined, diag, name);
     page.setDefaultTimeout(spec.timeout || 15000);
+  }
+  try {
+    for (const [name, tab] of tabs) {
+      jobCtxs.add(tab.ctx);
+      trackDiag(tab.page, undefined, diag, name);
+    }
+    await switchTo(actor);
+    if (session) session.used = true;
     safeOut(path.join(outDir, '.keep'));
     const done: any[] = [], texts: any[] = [], warnings: string[] = [], values: any[] = [], lints: any[] = [], a11ys: any[] = [], soft: any[] = [];
-    const vars: Record<string, any> = { ...(spec.vars || {}) };
-    let idx = 0, stopped: any = null, lastGoto = '', saved = false;
+    const vars: Record<string, any> = { ...session?.vars, ...(spec.vars || {}) };
+    const start = (spec.from_step || 1) - 1;
+    let idx = start, stopped: any = null, lastGoto = '', saved = false;
     let matrixTag: any = null;
-    const label = (st: any) => JSON.stringify(st).slice(0, 120);
     // {{name}} — переменные сценария, в том числе значения из eval/script с `as:`
     const tpl = (v: any): any => typeof v === 'string' ? v.replace(/\{\{\s*([A-Za-z_][\w.]*)\s*\}\}/g, (m, n) => (vars[n] !== undefined ? String(vars[n]) : m))
       : Array.isArray(v) ? v.map(tpl) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, tpl(x)])) : v;
     const saveState = async () => { if (spec.storage_out) { await ctx.storageState({ path: spec.storage_out }); saved = true; } };
     // протухший вход: сессия из --auth загружена, а нас бросило на логин. Сценарий без своих шагов входа (allow_stale) дальше не идёт
     const checkStale = () => {
-      if (!isStale(page, lastGoto)) return;
+      const stale = actor ? tabs.get(actor)?.auth && isLoginPath(pathOf(page.url())) && !isLoginPath(pathOf(lastGoto)) : isStale(page, lastGoto);
+      if (!stale) return;
       if (!warnings.includes('auth_stale')) warnings.push('auth_stale');
       if (!spec.allow_stale) throw tagged('auth_stale', `сессия из --auth протухла: страница ушла на ${pathOf(page.url())} (войдите заново: vt login <профиль> или vt flow <вход.yaml> --auth <профиль> --save-auth; если сценарий сам входит — allow_stale: true)`);
     };
-    // быстрый отказ: элемента нет в DOM — ошибка за attach_timeout (5 с), а не за полный таймаут действия
-    const loc = async (sel: string, t?: number) => {
-      const l = flowLocator(page, sel).first();
-      const at = Math.min(t || spec.timeout || 15000, spec.attach_timeout || 5000);
-      const ok = await l.waitFor({ state: 'attached', timeout: at }).then(() => true, () => false);
-      if (!ok) throw tagged('step', `элемента нет в DOM за ${at / 1000} с: ${sel}`);
+    const loc = async (o: any, st: any) => {
+      const l = locator(page, o);
+      const timeout = Math.min(st.timeout || o.timeout || spec.timeout || 15000, spec.attach_timeout || 5000);
+      await l.waitFor({ state: 'attached', timeout });
       return l;
-    };
-    const target = (o: any, act: string) => {
-      if (typeof o.selector !== 'string' || !o.selector.trim()) throw tagged('usage', `${act}: нужен selector`);
-      const l = flowLocator(page, o.selector);
-      if (o.nth === undefined) return l;
-      const n = typeof o.nth === 'string' && /^\d+$/.test(o.nth) ? Number(o.nth) : o.nth;
-      if (!Number.isSafeInteger(n) || n < 0) throw tagged('usage', `${act}: nth должен быть целым числом ≥ 0`);
-      return l.nth(n);
-    };
-    const textOf = async (o: any) => {
-      // видимый текст ИЛИ значения полей/комбобоксов (D12)
-      const vis = o.selector ? page.locator(o.selector).filter({ hasText: o.text }) : page.getByText(o.text);
-      if (await vis.first().isVisible().catch(() => false)) return true;
-      return page.evaluate(({ sel, text }: any) => {
-        const root = sel ? document.querySelector(sel) : document;
-        if (!root) return false;
-        const els = [...(root as any).querySelectorAll('input,textarea,select')];
-        if (sel && (root as any).matches && (root as any).matches('input,textarea,select')) els.push(root);
-        return els.some((e: any) => String(e.tagName === 'SELECT' ? (e.selectedOptions[0]?.textContent || e.value) : e.value).includes(text));
-      }, { sel: o.selector, text: o.text });
     };
     const poll = async (fn: () => Promise<boolean>, t: number) => { const end = Date.now() + t; while (Date.now() < end) { if (await fn()) return true; await page.waitForTimeout(100); } return fn(); };
     const reqMatch = (o: any) => (e: any) => (!o.method || e.method === String(o.method).toUpperCase()) && (!o.path || pathOf(e.url).includes(o.path) || e.url.includes(o.path)) && (!o.url || new RegExp(o.url).test(e.url)) && (o.status === undefined || e.status === o.status);
-    const mark = { http: 0, console: 0 };
+    const marks = new Map<string, { http:number, console:number }>();
 
     async function step(act: string, v: any, st: any) {
+      if (!marks.has(actor)) marks.set(actor, {http:0, console:0});
+      const mark = marks.get(actor)!;
       switch (act) {
+        case 'actor': await switchTo(v); lastGoto = ''; break;
         case 'goto': lastGoto = abs(typeof v === 'string' ? v : v.url); await gotoRetry(page, lastGoto, 'domcontentloaded', 30000); await settle(page); checkStale(); break;
-        case 'fill': { const o = norm(v); await (await loc(o.selector)).fill(String(o.value ?? '')); break; }
-        case 'type': { const o = norm(v); await (await loc(o.selector)).pressSequentially(String(o.text ?? o.value ?? ''), { delay: o.delay || 20 }); break; }
-        case 'press': { const o = norm(v); if (o.selector && o.key) await (await loc(o.selector)).press(o.key); else await page.keyboard.press(typeof v === 'string' ? v : o.key); await settle(page, 800); checkStale(); break; }
-        case 'select': { const o = norm(v); await (await loc(o.selector)).selectOption(o.value); break; }
-        case 'check': await (await loc(norm(v).selector)).check(); break;
-        case 'uncheck': await (await loc(norm(v).selector)).uncheck(); break;
-        case 'hover': await (await loc(norm(v).selector)).hover(); await page.waitForTimeout(200); break;
-        case 'click': {
-          const o = norm(v), l = target(o, act);
-          const timeout = st.timeout || spec.timeout || 15000, started = Date.now();
-          const at = Math.min(timeout, spec.attach_timeout || 5000);
-          try { await l.waitFor({ state: 'attached', timeout: at }); }
-          catch (e: any) {
-            if (e.name === 'TimeoutError') throw tagged('step', `элемента нет в DOM за ${at / 1000} с: ${o.selector}${o.nth === undefined ? '' : ` (nth: ${o.nth})`}`);
-            throw await locatorFailure(e, l, o.selector, o.nth !== undefined);
-          }
-          try { await l.click({ timeout: Math.max(1, timeout - (Date.now() - started)) }); }
-          catch (e) { throw await locatorFailure(e, l, o.selector, o.nth !== undefined); }
-          await settle(page); checkStale(); break;
+        case 'fill': await (await loc(v, st)).fill(String(v.value ?? '')); break;
+        case 'type': await (await loc(v, st)).pressSequentially(String(v.text ?? v.value ?? ''), { delay: v.delay ?? 20 }); break;
+        case 'press': {
+          if (v.selector) await (await loc(v, st)).press(v.key);
+          else await page.keyboard.press(typeof v === 'string' ? v : v.key);
+          await settle(page, 800); checkStale(); break;
         }
-        case 'dblclick': await (await loc(norm(v).selector)).dblclick(); await settle(page); break;
+        case 'select': await (await loc(v, st)).selectOption(v.value); break;
+        case 'check': case 'uncheck': case 'hover': case 'click': case 'dblclick': {
+          const started = Date.now();
+          const l = await loc(norm(v), st);
+          await l[act]({ timeout: Math.max(1, (st.timeout || spec.timeout || 15000) - (Date.now() - started)) });
+          if (act === 'hover') await page.waitForTimeout(200);
+          if (act === 'click' || act === 'dblclick') { await settle(page); checkStale(); }
+          break;
+        }
         case 'wait': await page.waitForTimeout(typeof v === 'number' ? v : norm(v).ms || 500); break;
         case 'wait_for': {
           const o = norm(v);
           if (o.url) await page.waitForURL(hostUrl(o.url), { timeout: o.timeout });
           else {
-            const l = target(o, act);
-            try { await l.waitFor({ state: o.state || 'visible', timeout: o.timeout }); }
-            catch (e) { throw await locatorFailure(e, l, o.selector, o.nth !== undefined); }
+            const l = locator(page, o);
+            if (o.nth !== undefined && ['hidden','detached'].includes(o.state)) await l.waitFor({state:'attached', timeout:o.timeout});
+            await l.waitFor({state:o.state || 'visible', timeout:o.timeout});
           }
           break;
         }
@@ -696,44 +789,59 @@ async function flow(browser: any) {
           break;
         }
         case 'wait_for_stable': { // рамка элемента не меняется ms миллисекунд (анимации, догрузка)
-          const o = norm(v); const l = await loc(o.selector || 'body'); const need = o.ms || 500; const end = Date.now() + (o.timeout || 10000);
+          const o = norm(v); const l = await loc({ selector: 'body', ...o }, st); const need = o.ms || 500; const end = Date.now() + (o.timeout || 10000);
           let prev = '', since = Date.now();
           while (Date.now() < end) { const b = JSON.stringify(await l.boundingBox()); if (b !== prev) { prev = b; since = Date.now(); } else if (Date.now() - since >= need) return; await page.waitForTimeout(50); }
           throw new Error(`wait_for_stable: ${o.selector || 'body'} не успокоился за ${(o.timeout || 10000) / 1000} с`);
         }
-        case 'scroll_into_view': await (await loc(norm(v).selector)).scrollIntoViewIfNeeded(); await page.waitForTimeout(100); break;
+        case 'scroll_into_view': await (await loc(norm(v), st)).scrollIntoViewIfNeeded(); await page.waitForTimeout(100); break;
         case 'expect_visible': case 'expect_hidden': {
           const o = norm(v);
-          await page.locator(o.selector).first().waitFor({ state: act === 'expect_hidden' ? 'hidden' : 'visible', timeout: o.timeout || 5000 })
-            .catch(() => { throw new Error(`${act}: ${act === 'expect_hidden' ? 'элемент всё ещё виден' : 'элемент не виден'}: ${o.selector}`); });
+          const timeout = o.timeout || st.timeout || spec.timeout || 5000;
+          const l = locator(page, o);
+          if (o.nth !== undefined) await l.waitFor({ state: 'attached', timeout });
+          await l.waitFor({ state: act === 'expect_hidden' ? 'hidden' : 'visible', timeout });
           break;
         }
         case 'expect_text': {
           const o = typeof v === 'string' ? { text: v } : v;
-          if (!(await poll(() => textOf(o), o.timeout || 5000))) throw new Error(`expect_text: текст «${o.text}» не найден${o.selector ? ' в ' + o.selector : ' на странице'} (ни в тексте, ни в значениях полей)`);
+          const timeout = o.timeout || st.timeout || spec.timeout || 5000;
+          const scope = locator(page, { selector: 'body', ...o });
+          if (!(await poll(() => scope.evaluate(hasText, { text: o.text, visible: o.visible, exact: o.exact }, {timeout}), timeout))) {
+            throw new Error('expect_text: текст «' + o.text + '» не найден' + (o.visible === false ? '' : ' среди видимых элементов'));
+          }
           break;
         }
         case 'expect_value': {
-          const o = v; const l = await loc(o.selector); let got = '';
-          const ok = await poll(async () => { got = await l.inputValue().catch(async () => (await l.textContent()) || ''); return o.contains ? got.includes(String(o.contains)) : got === String(o.value ?? ''); }, o.timeout || 5000);
-          if (!ok) throw new Error(`expect_value: ${o.selector} = «${got}», ожидалось ${o.contains ? 'содержит «' + o.contains + '»' : '«' + (o.value ?? '') + '»'}`);
+          const l = await loc(v, st);
+          const state = () => l.evaluate((e: any) => ({ masked: e.type === 'password', value: e.matches('input,select,textarea') ? e.value : e.textContent || '' }));
+          let got: any;
+          const ok = await poll(async () => {
+            got = await state();
+            return v.contains !== undefined ? got.value.includes(String(v.contains)) : got.value === String(v.value ?? '');
+          }, v.timeout || st.timeout || spec.timeout || 5000);
+          if (!ok) throw new Error('expect_value: ' + (got.masked ? 'значение пароля не совпало' : 'получено «' + got.value + '», ожидалось ' + (v.contains !== undefined ? 'содержит «' + v.contains + '»' : '«' + (v.value ?? '') + '»')));
           break;
         }
-        case 'expect_focused': { const o = norm(v); const l = await loc(o.selector); if (!(await poll(() => l.evaluate((e: any) => e === document.activeElement), o.timeout || 3000))) throw new Error(`expect_focused: фокус не на ${o.selector}`); break; }
+        case 'expect_focused': {
+          const o = norm(v), l = await loc(o, st);
+          if (!(await poll(() => l.evaluate((e: any) => e === document.activeElement), o.timeout || st.timeout || 3000))) throw new Error('expect_focused: нет фокуса');
+          break;
+        }
         case 'expect_url': { const o = typeof v === 'string' ? { contains: v } : v; if (!(await poll(async () => (o.regex ? new RegExp(o.regex).test(page.url()) : page.url().includes(o.contains)), o.timeout || 5000))) throw new Error(`expect_url: ${page.url()} не соответствует ${o.regex || o.contains}`); break; }
         case 'expect_request': { // в журнале сети есть запрос {method, path|url, status}; ждём до timeout
-          const o = typeof v === 'string' ? { path: v } : v; const m = reqMatch(o);
+          const o = typeof v === 'string' ? { path: v } : v; const matches = reqMatch(o); const m = (e:any) => (!actor || e.actor === actor) && matches(e);
           if (!(await poll(async () => recentNet.some(m) || netLog.some(m), o.timeout || 5000))) throw new Error(`expect_request: нет запроса ${JSON.stringify(o)} (последние: ${recentNet.slice(-5).map(e => `${e.method} ${pathOf(e.url)} ${e.status ?? e.error}`).join('; ')})`);
           break;
         }
         case 'expect_no_console_errors': {
-          const errs = errCon.slice(mark.console).filter(e => !(v && v.ignore || []).some((p: string) => e.text.includes(p)));
+          const errs = errCon.slice(mark.console).filter(e => e.actor === (actor || undefined) && !(v && v.ignore || []).some((p: string) => e.text.includes(p)));
           mark.console = errCon.length;
           if (errs.length) throw new Error(`expect_no_console_errors: ${errs.length} ошибок, первая: ${errs[0].text.slice(0, 150)}`);
           break;
         }
         case 'expect_no_http_errors': {
-          const errs = errNet.slice(mark.http).filter(e => !(v && v.ignore || []).some((p: string) => e.url.includes(p)));
+          const errs = errNet.slice(mark.http).filter(e => e.actor === (actor || undefined) && !(v && v.ignore || []).some((p: string) => e.url.includes(p)));
           mark.http = errNet.length;
           if (errs.length) throw new Error(`expect_no_http_errors: ${errs.length}, первый: ${errs[0].method} ${errs[0].url} ${errs[0].status ?? errs[0].error}`);
           break;
@@ -757,7 +865,7 @@ async function flow(browser: any) {
         case 'offline': await ctx.setOffline(v !== false && v !== 'false'); break;
         case 'upload': { // файлы — пути внутри проекта
           const o = v; const files = (Array.isArray(o.files) ? o.files : [o.files || o.file]).map((f: string) => { const p = inside(f, 'upload: файл'); if (!fs.existsSync(p)) throw tagged('usage', `upload: нет файла ${f}`); return p; });
-          await (await loc(o.selector || 'input[type=file]')).setInputFiles(files);
+          await (await loc({ selector: 'input[type=file]', ...o }, st)).setInputFiles(files);
           break;
         }
         case 'eval': { // JS-выражение в странице; значение — в вывод (values) и в переменную {{as}}
@@ -778,7 +886,7 @@ async function flow(browser: any) {
         case 'save_auth': await saveState(); break;
         case 'snap': {
           const o = norm(v);
-          const l = page.locator(o.selector || 'body').first();
+          const l = await loc({ selector: 'body', ...o }, st);
           let t = o.dom ? await l.evaluate(compactDom, o.depth || 12) : await l.ariaSnapshot();
           if (o.interactive) t = t.split('\n').filter((l: string) => INTERACTIVE.test(l)).join('\n');
           const rec: any = { step: idx, text: t.slice(0, o.max_chars || 4000), scrollable: await l.evaluate(scrollableIn) };
@@ -799,10 +907,11 @@ async function flow(browser: any) {
           await ready(page, sw, o.ready || {});
           await pageState(page, sw);
           const hl = await highlight(page, o.highlight);
-          await shoot(page, o, outC, sw);
-          await unhighlight(page);
+          let frame;
+          try { frame = await shoot(page, o, outC, sw); }
+          finally { await unhighlight(page); }
           for (const x of sw) if (!warnings.includes(x)) warnings.push(x);
-          done.push({ step: idx, file: out, ...pngSize(outC), url: page.url(), title: o.title, caption: o.caption, highlights: hl.found, highlight_missing: hl.missing, ...(matrixTag || {}), warnings: sw });
+          done.push({ step: idx, ...(actor ? {actor} : {}), file: out, ...pngSize(outC), ...frame, url: page.url(), title: o.title, caption: o.caption, highlights: hl.found, highlight_missing: hl.missing, ...(matrixTag || {}), warnings: sw });
           break;
         }
         case 'matrix': { // {viewports, themes, steps}: одни и те же шаги в каждой комбинации, один вход, один браузер
@@ -836,26 +945,31 @@ async function flow(browser: any) {
         const act = (Object.keys(st).find(k => !META.has(k) && (KNOWN.has(k) || plugins[k])) ?? Object.keys(st).find(k => !META.has(k))) as string;
         const v = tpl(envsub(st[act]));
         if (st.destructive && !spec.allow_destructive) {
-          stopped = { step: idx, action: label(st), reason: 'шаг помечен destructive: true; запустите с --allow-destructive, чтобы выполнить' };
+          stopped = { step: idx, action: act, actor: actor || undefined, reason: 'шаг помечен destructive: true; запустите с --allow-destructive, чтобы выполнить' };
           return;
         }
         const t0 = Date.now(), net0 = diag.http_errors + diag.failed_requests, con0 = errCon.length;
-        const rec: any = { n: idx, action: act, ...(st.name ? { name: st.name } : {}) };
+        const role = act === 'actor' ? v : actor;
+        const rec: any = { n: idx, action: act, ...(role ? {actor:role} : {}), ...(st.name ? { name: st.name } : {}) };
         try {
           if (st.timeout) page.setDefaultTimeout(st.timeout);
           if (act === 'matrix') await step(act, st[act], st); else await step(act, v, st);
           rec.ok = true;
         } catch (e: any) {
+          const o = typeof v === 'string' && !['click','check','uncheck','hover','dblclick','wait_for','wait_for_stable','scroll_into_view','expect_hidden','expect_visible','expect_focused','snap'].includes(act) ? {} : norm(v);
+          if (act === 'upload' && !o.selector) o.selector = 'input[type=file]';
+          if (o.selector && !e.details) e = await explain(page, o, e);
           rec.ok = false; rec.error = firstLine(e);
+          if (e.details) Object.assign(rec, e.details);
           const isSoft = (st.soft || st.on_error === 'continue' || spec.on_error === 'continue') && e.kind !== 'usage' && e.kind !== 'auth_stale';
-          if (isSoft) { soft.push({ step: idx, action: label(st), message: rec.error }); rec.soft = true; }
+          if (isSoft) { soft.push({ step: idx, action: act, actor:role || undefined, message: rec.error, ...e.details }); rec.soft = true; }
           else {
             const errShot = path.join(runDir(), 'error.png');
             await page.screenshot({ path: errShot, timeout: 5000 }).catch(() => {});
             const dom = await page.locator('body').evaluate(compactDom, 8).catch(() => '');
             const domFile = path.join(runDir(), 'error.dom.txt');
             try { fs.writeFileSync(domFile, dom); } catch {}
-            failed = { step: idx, action: label(st), kind: kindOf(e, 'step'), message: rec.error, url: page.url(), screenshot: errShot, dom: domFile, visible_on_page: await pageHints(page) };
+            failed = { step: idx, action: act, name: st.name, actor:role || undefined, kind: kindOf(e, 'step'), message: rec.error, ...e.details, url: page.url(), screenshot: errShot, dom: domFile, visible_on_page: await pageHints(page) };
           }
         } finally {
           if (st.timeout) page.setDefaultTimeout(spec.timeout || 15000);
@@ -867,10 +981,20 @@ async function flow(browser: any) {
       }
     }
 
-    await runSteps(spec.steps);
-    if (spec.storage_out && spec.save_state && !failed && !warnings.includes('auth_stale') && !saved) await saveState().catch(() => {});
-    const res: any = { ok: !failed, steps_total: spec.steps.length, steps_run: idx, shots: done, steps: stepLog, ...(texts.length ? { snaps: texts } : {}),
+    await runSteps(spec.steps.slice(start));
+    if (session) { session.active = actor; session.vars = vars; }
+    if (spec.storage_out && spec.save_state && !failed && !stopped && !warnings.includes('auth_stale') && !saved) await saveState().catch(() => {});
+    const count = (steps:any[]):number => steps.reduce((n:number, st:any) => {
+      const m = st.matrix;
+      if (!m) return n + 1;
+      return n + 1 + (m.viewports || spec.viewports || [null]).length *
+        (m.themes || spec.themes || [null]).length * count(m.steps || [{shot:{}}]);
+    }, 0);
+    const total = count(spec.steps);
+    const progress = [failed ? failed.step - 1 : stopped ? stopped.step - 1 : idx, Math.max(idx, total)].join('/');
+    const res: any = { ok: !failed, progress, console_error_count:errCon.length, steps_total: total, steps_run: stepLog.length, ...(start ? {from_step:start+1} : {}), shots: done, steps: stepLog, ...(texts.length ? { snaps: texts } : {}),
       ...(values.length ? { values } : {}), ...(lints.length ? { lint: lints } : {}), ...(a11ys.length ? { a11y: a11ys } : {}), ...(soft.length ? { soft_failures: soft } : {}), ...diag, warnings };
+    if (diag.operations?.some((op:any) => op.outcome === 'unknown')) warnings.push('operation_unknown: ответ не получен, проверьте результат на сервере до повторной отправки');
     if (soft.length) warnings.push(`soft_failures: ${soft.length}`);
     if (failed) res.failed = failed;
     if (stopped) res.stopped = stopped;
@@ -878,23 +1002,34 @@ async function flow(browser: any) {
     else if (spec.guide && !failed) { res.ok = false; res.failed = { kind: 'usage', message: 'в сценарии нет шагов shot — нечего класть в руководство' }; }
     if (ctx.__trace) res.trace = ctx.__trace;
     return res;
-  } finally { await closeCtx(ctx, !!failed); }
+  } finally {
+    for (const t of tabs.values()) {
+      t.page.__vtDetach?.();
+      if (session) jobCtxs.delete(t.ctx);
+      else await closeCtx(t.ctx, !!failed);
+    }
+  }
 }
 
 // Выполнить задание на уже запущенном браузере. Используется и холодным запуском, и vt serve (последовательно, не параллельно).
 // Что бы ни случилось, все контексты задания закрываются, журналы пишутся.
-async function execute(browser: any, s: any, env?: Record<string, string | undefined>) {
+async function execute(browser: any, s: any, env?: Record<string, string | undefined>, session?: any) {
   spec = s;
   jobEnv = env || process.env;
   netLog = []; conLog = []; stepLog = []; errNet = []; errCon = []; recentNet = []; dropped = 0; curStep = 0;
   try {
-    const stale = await authPrecheck(browser);
+    if (spec.mode === 'guide_build') {
+      const guide = await guideOut(browser, spec.guide, spec.guide.title || 'Руководство', spec.shots);
+      return {ok:true, guide};
+    }
+    if (spec.session && !session) throw tagged('infra', 'недоступна живая сессия, задание не выполнялось');
+    const stale = session?.used ? null : await authPrecheck(browser);
     if (stale) {
       const failed = { step: 0, kind: 'auth_stale', message: stale };
       if (s.mode === 'shots') return { ok: true, shots: s.items.map((it: any) => ({ url: it.url, error: stale, kind: 'auth_stale', warnings: ['auth_stale'] })), warnings: ['auth_stale'] };
       return { ok: false, failed, warnings: ['auth_stale'], shots: [] };
     }
-    return s.mode === 'snap' ? await snap(browser) : s.mode === 'flow' ? await flow(browser) : s.mode === 'inspect' ? await inspectMode(browser) : await shots(browser);
+    return s.mode === 'snap' ? await snap(browser) : s.mode === 'flow' ? await flow(browser, session) : s.mode === 'inspect' ? await inspectMode(browser) : await shots(browser);
   } catch (e: any) {
     return { ok: false, kind: e.kind || 'infra', error: firstLine(e) };
   } finally { await closeAll(); flushLogs(); }

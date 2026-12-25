@@ -13,6 +13,7 @@ const CAPTURE: &str = include_str!("../docker/capture.cts");
 const SERVER: &str = include_str!("../docker/server.cts");
 const CLIENT: &str = include_str!("../docker/client.cts");
 const PW_DEFAULT: &str = include_str!("../docker/playwright.default.cjs");
+const LOCATORS: &str = include_str!("../docker/locators.cts");
 const INSPECT: &str = include_str!("../docker/inspect.cts");
 const IDLE_WRAP: &str = include_str!("../../mcp/idle-wrap.cjs");
 
@@ -21,7 +22,7 @@ pub fn repo() -> String { std::env::var("VT_REPO").unwrap_or_else(|_| "vibe-harn
 
 pub fn hash() -> String {
     let mut h: u64 = 0xcbf29ce484222325;
-    for part in [DOCKERFILE, CAPTURE, SERVER, CLIENT, PW_DEFAULT, INSPECT, IDLE_WRAP] {
+    for part in [DOCKERFILE, CAPTURE, SERVER, CLIENT, PW_DEFAULT, LOCATORS, INSPECT, IDLE_WRAP] {
         for b in part.bytes() {
             h ^= b as u64;
             h = h.wrapping_mul(0x100000001b3);
@@ -213,6 +214,7 @@ fn build_inner() -> Result<()> {
     std::fs::write(dir.join("lib/server.cts"), SERVER)?;
     std::fs::write(dir.join("lib/client.cts"), CLIENT)?;
     std::fs::write(dir.join("lib/playwright.default.cjs"), PW_DEFAULT)?;
+    std::fs::write(dir.join("lib/locators.cts"), LOCATORS)?;
     std::fs::write(dir.join("lib/inspect.cts"), INSPECT)?;
     std::fs::write(dir.join("lib/idle-wrap.cjs"), IDLE_WRAP)?;
     let mut c = docker();
@@ -429,7 +431,7 @@ pub struct JobOut {
 impl Spec {
     /// Задание capture: через vt-server (быстро, браузер уже запущен), если он запущен и cwd внутри $HOME; иначе — холодный `docker run`.
     /// Слот семафора берётся на оба режима. Любой путь внутри задания — относительно cwd (проверяется до вызова).
-    pub fn capture_job(spec_json: &str, env_names: &[String], timeout: Duration, alive: &str) -> Result<JobOut> {
+    pub fn capture_job(spec_json: &str, env_names: &[String], timeout: Duration, alive: &str, require_session: bool) -> Result<JobOut> {
         let cwd = crate::util::cwd();
         ensure_image()?;
         let _slot = slots::acquire()?;
@@ -445,12 +447,14 @@ impl Spec {
                 // запас над тайм-аутом задания: сервер сам прервёт задание и ответит
                 let out = exec(c, None, timeout + Duration::from_secs(20), true)?;
                 if out.code != Some(97) { return Ok(JobOut { out, mode: "serve" }); }
+                if require_session { return Err(infra("сессия недоступна, задание не повторялось")); }
                 eprintln!("vt: сервер недоступен, запускаю холодно");
-            } else if serve_exists_any() {
+            } else if !require_session && serve_exists_any() {
                 eprintln!("vt: {} собран из старой версии vt — останавливаю его (запустите `vt serve start` заново)", server_name());
                 serve_stop();
             }
         }
+        if require_session { return Err(infra("нужен работающий vt serve и проект внутри HOME, холодный перезапуск исключён")); }
         let mut sp = Spec::cmd(&["node", "/usr/local/lib/vt/capture.cts", spec_json]);
         sp.env = env_names.to_vec();
         sp.timeout = Some(timeout);

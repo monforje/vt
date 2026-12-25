@@ -16,6 +16,18 @@ use serde_json::{json, Value};
 pub struct FlowArgs {
     /// Файл сценария (.yaml / .yml / .json)
     pub file: String,
+    /// Краткая строка JSON, полный манифест остаётся на диске
+    #[arg(long, conflicts_with = "json")]
+    pub agent: bool,
+    /// Продолжать работу на вкладке vt session start <имя>
+    #[arg(long)]
+    pub session: Option<String>,
+    /// Шаг с единицы после include/each/repeat. Пропущенные действия не выполняются
+    #[arg(long, requires = "session")]
+    pub from_step: Option<usize>,
+    /// Именованная сессия и так сохраняется до stop, в том числе при ошибке
+    #[arg(long, requires = "session")]
+    pub keep_on_error: bool,
     /// Базовый URL для относительных goto (перекрывает base_url из файла и vt.yaml)
     #[arg(long)]
     pub base_url: Option<String>,
@@ -39,6 +51,12 @@ pub struct FlowArgs {
 pub struct GuideArgs {
     #[command(flatten)]
     pub flow: FlowArgs,
+    /// Макет для "vt guide build layout.yaml --from-run ID"
+    #[arg(requires = "from_run")]
+    pub layout: Option<String>,
+    /// Собрать документ из сохранённых кадров, без выполнения шагов
+    #[arg(long)]
+    pub from_run: Option<String>,
     /// Куда сохранить руководство: .pdf или .html
     #[arg(short, long, default_value = ".vt/guide.pdf")]
     pub out: String,
@@ -47,14 +65,78 @@ pub struct GuideArgs {
     pub title: Option<String>,
 }
 
+#[derive(clap::Subcommand)]
+pub enum SessionCmd {
+    /// Зарезервировать имя в текущем проекте и при необходимости запустить serve
+    Start { name: String },
+    /// Снять дерево текущей вкладки
+    Snap { name: String, #[arg(long)] dom: bool },
+    /// Явно выполнить один клик на текущей вкладке
+    Click { name: String, selector: String, #[arg(long)] nth: Option<u32> },
+    /// Закрыть все контексты этой сессии
+    Stop { name: String },
+}
+
+pub fn session(cmd: SessionCmd) -> Result<i32> {
+    let (name, op, steps) = match cmd {
+        SessionCmd::Start { name } => (name, "start", json!([])),
+        SessionCmd::Stop { name } => (name, "stop", json!([])),
+        SessionCmd::Snap { name, dom } => (name, "inspect", json!([{"snap":{"dom":dom}}])),
+        SessionCmd::Click { name, selector, nth } => {
+            let mut click = json!({"selector":selector});
+            if let Some(n) = nth { click["nth"] = json!(n); }
+            (name, "inspect", json!([{"click":click}]))
+        }
+    };
+    if name.trim().is_empty() { return Err(usage("нужно имя сессии")); }
+    if op == "start" && !crate::docker::serve_running() {
+        if crate::docker::serve_exists_any() { return Err(infra("запущен другой vt serve, проверьте vt serve status")); }
+        crate::docker::serve_start()?;
+    }
+    cap::with_run("session", None, None, false, true, |run| {
+        let spec = json!({"mode":"flow","session":name,"session_op":op,"steps":steps});
+        let v = cap::submit_env(run, spec, &[])?;
+        let code = if v["ok"] == true { 0 } else { EXIT_CHECK };
+        Ok(run.finish(v, code, true))
+    })
+}
+
 pub fn flow(a: FlowArgs) -> Result<i32> { run(a, None, None) }
 
-pub fn guide(a: GuideArgs) -> Result<i32> { run(a.flow, Some(a.out), a.title) }
+pub fn guide(a: GuideArgs) -> Result<i32> {
+    let Some(id) = a.from_run else { return run(a.flow, Some(a.out), a.title); };
+    let layout = match (a.flow.file.as_str(), a.layout.as_deref()) {
+        ("build", Some(file)) => file,
+        (_, None) => &a.flow.file,
+        _ => return Err(usage("vt guide build layout.yaml --from-run ID")),
+    };
+    // Сначала latest, потом создание нового прогона.
+    let dir = crate::ops::run_path(&id)?;
+    let source: Value = serde_json::from_slice(&std::fs::read(dir.join("manifest.json"))?)?;
+    let shots = source["shots"].as_array().filter(|s| !s.is_empty()).ok_or_else(|| usage("в прогоне нет кадров flow"))?;
+    let ext = match a.out.rsplit('.').next() {
+        Some(ext @ ("html" | "htm" | "pdf")) => ext,
+        _ => return Err(usage("выберите .html или .pdf")),
+    };
+    let mut g: Value = serde_yaml::from_str(&std::fs::read_to_string(layout)?)?;
+    if !g.is_object() { return Err(usage("макет должен быть словарём с pages")); }
+    if let Some(title) = a.title { g["title"] = json!(title); }
+    cap::with_run("guide", a.flow.common.run_name.as_deref(), a.flow.common.group.as_deref(), a.flow.agent, a.flow.common.json, |run| {
+        let staged = run.p(&format!("guide.{ext}"));
+        g["out"] = json!(staged);
+        let spec = json!({"mode":"guide_build","guide":g,"shots":shots});
+        cap::submit_env(run, spec, &[])?;
+        if let Some(p) = std::path::Path::new(&a.out).parent() { std::fs::create_dir_all(p)?; }
+        std::fs::copy(&staged, &a.out)?;
+        Ok(run.finish(json!({"guide":abs(&a.out),"from_run":source["run_id"],
+            "artifacts":[{"kind":"guide","file":abs(&a.out)}]}), 0, a.flow.common.json))
+    })
+}
 
 fn run(a: FlowArgs, guide_out: Option<String>, title: Option<String>) -> Result<i32> {
     let json = a.common.json;
     let name = a.common.run_name.clone();
-    cap::with_run(if guide_out.is_some() { "guide" } else { "flow" }, name.as_deref(), json, |run| run_inner(run, a, guide_out, title))
+    cap::with_run(if guide_out.is_some() { "guide" } else { "flow" }, name.as_deref(), a.common.group.clone().as_deref(), a.agent, json, |run| run_inner(run, a, guide_out, title))
 }
 
 pub fn cli_vars(list: &[String]) -> Result<Vec<(String, String)>> {
@@ -82,6 +164,21 @@ fn run_inner(run: &Run, a: FlowArgs, guide_out: Option<String>, title: Option<St
     let json = a.json_flag();
     let mut spec = scenario::load(&a.file, &cli_vars(&a.vars)?)?;
     let mut warnings = check_scenario(&spec, a.strict)?;
+    // Внутренние поля управления приходят только из CLI.
+    for k in ["session", "session_op", "from_step", "allow_destructive", "storage_in", "storage_out", "save_state"] {
+        spec.as_object_mut().unwrap().remove(k);
+    }
+    if let Some(name) = &a.session {
+        if name.trim().is_empty() { return Err(usage("нужно имя сессии")); }
+        if a.common.trace || a.common.video.is_some() { return Err(usage("trace и video требуют закрытия контекста, запустите без --session")); }
+        spec["session"] = json!(name);
+        if let Some(from) = a.from_step {
+            let steps = spec["steps"].as_array().unwrap();
+            if from == 0 || from > steps.len() { return Err(usage(format!("--from-step должен быть в диапазоне 1..={}", steps.len()))); }
+            if steps.iter().any(|s| s.get("matrix").is_some()) { return Err(usage("продолжение matrix не поддерживается, вынесите её в отдельный flow")); }
+            spec["from_step"] = json!(from);
+        }
+    }
     let file_routes = spec["routes"].as_array().cloned().unwrap_or_default();
     let cfg = config::get();
     // контекст: тема, localStorage, заголовки, готовность, моки… (флаги перекрывают vt.yaml)
@@ -100,8 +197,26 @@ fn run_inner(run: &Run, a: FlowArgs, guide_out: Option<String>, title: Option<St
     o.insert("out_dir".into(), json!(out_dir));
     if a.allow_destructive { o.insert("allow_destructive".into(), json!(true)); }
     let auth_arg = a.common.auth.clone().or_else(|| o.get("auth").and_then(|v| v.as_str()).map(String::from));
+    if o.contains_key("actors") && auth_arg.is_some() {
+        return Err(usage("задайте auth для каждого участника в actors, без общего --auth"));
+    }
+    // Отдельная временная копия состояния на роль. Auth удалит её и при раннем выходе.
+    let mut actor_auth = Vec::new();
+    for (i, (name, actor)) in o.get_mut("actors").and_then(Value::as_object_mut).into_iter().flatten().enumerate() {
+        let profile = actor["auth"].as_str().map(String::from);
+        if let Some(au) = auth::prepare_for(&profile, run, &format!("actor-{i}-"))? {
+            if !au.existed {
+                au.can_relogin().map_err(|why| usage(format!("actor {name}: {why}")))?;
+                cap::relogin(run, &au)?;
+            }
+            actor["storage_in"] = json!(au.staged_in_path());
+            warnings.extend(au.warnings.clone());
+            actor_auth.push(au);
+        }
+    }
     let auth = auth::prepare(&auth_arg, run)?;
     if let Some(au) = &auth {
+        o.insert("auth".into(), json!(au.name));
         if let Some(i) = &au.staged_in { o.insert("storage_in".into(), json!(i)); }
         o.insert("storage_out".into(), json!(au.staged_out));
         o.insert("save_state".into(), json!(a.common.save_auth || !au.existed));
@@ -130,7 +245,8 @@ fn run_inner(run: &Run, a: FlowArgs, guide_out: Option<String>, title: Option<St
         }
     }
 
-    let vars = env_vars(&json!({"steps": spec["steps"], "base_url": spec["base_url"], "routes": spec["routes"], "headers": spec["headers"]}));
+    let start = a.from_step.unwrap_or(1) - 1;
+    let vars = env_vars(&json!({"steps": &spec["steps"].as_array().unwrap()[start..], "base_url": spec["base_url"], "routes": spec["routes"], "headers": spec["headers"]}));
     let missing: Vec<&String> = vars.iter().filter(|n| std::env::var_os(n).is_none()).collect();
     if !missing.is_empty() {
         return Err(usage(format!("в сценарии используются ${{…}}, но не заданы переменные окружения: {}", missing.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", "))));
@@ -146,7 +262,7 @@ fn run_inner(run: &Run, a: FlowArgs, guide_out: Option<String>, title: Option<St
                 s["file"] = json!(abs(&f));
                 let (w, h) = (s["w"].as_u64().unwrap_or(0) as u32, s["h"].as_u64().unwrap_or(0) as u32);
                 let mut art = json!({"kind": "shot", "file": abs(&f), "w": w, "h": h, "tokens": est_tokens(w, h), "step": s["step"]});
-                for k in ["viewport", "theme"] { if s[k].is_string() { art[k] = s[k].clone(); } }
+                for k in ["viewport", "theme", "anchors", "anchor_units", "actor"] { if !s[k].is_null() { art[k] = s[k].clone(); } }
                 arts.push(art);
             }
         }
@@ -175,7 +291,7 @@ fn run_inner(run: &Run, a: FlowArgs, guide_out: Option<String>, title: Option<St
     let stale = warnings.iter().any(|w| w == "auth_stale") && !ok || v["failed"]["kind"] == "auth_stale";
     if stale { push_unique(&mut warnings, "auth_stale"); }
     // 3 — страница/сеть/протухший вход; 1 — проверка сценария не прошла; 2 — ошибка в сценарии
-    let mut code = if ok { 0 } else if stale || v["failed"]["kind"] == "page" { EXIT_PAGE } else if v["failed"]["kind"] == "usage" { EXIT_USAGE } else { EXIT_CHECK };
+    let mut code = if ok { 0 } else if stale || v["failed"]["kind"] == "page" { EXIT_PAGE } else if v["failed"]["kind"] == "usage" { EXIT_USAGE } else if v["failed"]["kind"] == "infra" { EXIT_INFRA } else { EXIT_CHECK };
     if code == 0 {
         let fo = a.common.fail_on.clone().or_else(|| cfg.defaults()["fail_on"].as_str().map(String::from)).unwrap_or_default();
         let set: Vec<&str> = fo.split(',').map(str::trim).collect();
@@ -186,6 +302,7 @@ fn run_inner(run: &Run, a: FlowArgs, guide_out: Option<String>, title: Option<St
         if set.contains(&"lint") && v["lint"].as_array().map(|a| !a.is_empty()).unwrap_or(false) { code = EXIT_CHECK; }
         if set.contains(&"a11y") && v["a11y"].as_array().map(|a| !a.is_empty()).unwrap_or(false) { code = EXIT_CHECK; }
     }
+    if code == EXIT_CHECK && ok { v["reason"] = json!("fail_on"); }
     if let Some(au) = &auth {
         if let Some(n) = au.promote(a.common.save_auth, ok, stale) { warnings.push(n); }
     }
@@ -204,7 +321,7 @@ impl FlowArgs { fn json_flag(&self) -> bool { self.common.json } }
 
 /// vt login <профиль>: войти по сценарию из vt.yaml (auth.<профиль>.login) и сохранить состояние.
 pub fn login(profile: String, json: bool) -> Result<i32> {
-    cap::with_run("login", None, json, |run| {
+    cap::with_run("login", None, None, false, json, |run| {
         let a = auth::prepare(&Some(profile.clone()), run)?.context("нет профиля")?;
         a.can_relogin().map_err(usage)?;
         cap::relogin(run, &a)?;
