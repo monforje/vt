@@ -1,5 +1,5 @@
 //! Установка skill `vt` и вывод MCP-конфига для разных AI-агентов
-//! (Claude Code, Antigravity, Codex, Cursor, OpenCode, универсальный ~/.agents/skills).
+//! (Claude Code, Antigravity, agy, FreeHand, Codex, Cursor, OpenCode, универсальный ~/.agents/skills).
 use crate::docker::home;
 use crate::errors::*;
 use crate::util::{cwd, emit};
@@ -10,11 +10,24 @@ use std::path::{Path, PathBuf};
 
 pub const SKILL_MD: &str = include_str!("../../skills/vt/SKILL.md");
 
+const REFERENCES: &[(&str, &str)] = &[
+    ("auth.md", include_str!("../../skills/vt/references/auth.md")),
+    ("selectors.md", include_str!("../../skills/vt/references/selectors.md")),
+    ("flow.md", include_str!("../../skills/vt/references/flow.md")),
+    ("troubleshooting.md", include_str!("../../skills/vt/references/troubleshooting.md")),
+    ("screenshots.md", include_str!("../../skills/vt/references/screenshots.md")),
+    ("guide.md", include_str!("../../skills/vt/references/guide.md")),
+    ("performance.md", include_str!("../../skills/vt/references/performance.md")),
+    ("mcp.md", include_str!("../../skills/vt/references/mcp.md")),
+];
+
 #[derive(Copy, Clone, Debug, Eq, PartialEq, ValueEnum)]
 pub enum Agent {
     Agents,
     Claude,
     Antigravity,
+    Agy,
+    Freehand,
     Codex,
     Cursor,
     Opencode,
@@ -23,7 +36,7 @@ pub enum Agent {
 
 #[derive(Args)]
 pub struct SetupArgs {
-    /// Агент: agents | claude | antigravity | codex | cursor | opencode | all (по умолчанию — автоопределение)
+    /// Агент, для которого установить skill (по умолчанию — автоопределение)
     #[arg(long, value_enum)]
     pub agent: Vec<Agent>,
     /// Установить в текущий проект вместо домашнего каталога
@@ -47,6 +60,8 @@ const TARGETS: &[Target] = &[
     Target { name: "agents",      probe: ".agents",             user_rel: ".agents/skills/vt/SKILL.md",             project_rel: ".agents/skills/vt/SKILL.md" },
     Target { name: "claude",      probe: ".claude",             user_rel: ".claude/skills/vt/SKILL.md",             project_rel: ".claude/skills/vt/SKILL.md" },
     Target { name: "antigravity", probe: ".gemini/antigravity", user_rel: ".gemini/antigravity/skills/vt/SKILL.md", project_rel: ".agent/skills/vt/SKILL.md" },
+    Target { name: "agy",         probe: ".gemini/antigravity-cli", user_rel: ".gemini/config/skills/vt/SKILL.md", project_rel: ".agents/skills/vt/SKILL.md" },
+    Target { name: "freehand",    probe: ".freehand",           user_rel: ".freehand/skills/vt/SKILL.md",           project_rel: ".freehand/skills/vt/SKILL.md" },
     Target { name: "codex",       probe: ".codex",              user_rel: ".codex/skills/vt/SKILL.md",              project_rel: ".codex/skills/vt/SKILL.md" },
     Target { name: "cursor",      probe: ".cursor",             user_rel: ".cursor/skills/vt/SKILL.md",             project_rel: ".cursor/skills/vt/SKILL.md" },
     Target { name: "opencode",    probe: ".config/opencode",    user_rel: ".config/opencode/skills/vt/SKILL.md",    project_rel: ".opencode/skills/vt/SKILL.md" },
@@ -57,6 +72,8 @@ fn agent_name(a: Agent) -> &'static str {
         Agent::Agents => "agents",
         Agent::Claude => "claude",
         Agent::Antigravity => "antigravity",
+        Agent::Agy => "agy",
+        Agent::Freehand => "freehand",
         Agent::Codex => "codex",
         Agent::Cursor => "cursor",
         Agent::Opencode => "opencode",
@@ -85,18 +102,24 @@ fn select_targets(agents: &[Agent], home_dir: &Path, project: bool, base: &Path)
 
 pub fn run(a: SetupArgs) -> Result<i32> {
     if a.print_skill {
-        print!("{SKILL_MD}");
+        out!("{SKILL_MD}");
         return Ok(0);
     }
     let home_dir = home();
     let base = if a.project { cwd() } else { home_dir.clone() };
     let targets = select_targets(&a.agent, &home_dir, a.project, &base);
     let mut installed = Vec::new();
+    let mut written = std::collections::HashSet::new();
     for (name, path) in targets {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| infra(format!("не могу создать {}: {e}", parent.display())))?;
+        if written.insert(path.clone()) {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| infra(format!("не могу создать {}: {e}", parent.display())))?;
+            }
+            let refs = path.with_file_name("references");
+            std::fs::create_dir_all(&refs)?;
+            for (file, contents) in REFERENCES { std::fs::write(refs.join(file), contents)?; }
+            std::fs::write(&path, SKILL_MD).map_err(|e| infra(format!("не могу записать {}: {e}", path.display())))?;
         }
-        std::fs::write(&path, SKILL_MD).map_err(|e| infra(format!("не могу записать {}: {e}", path.display())))?;
         installed.push(json!({"agent": name, "path": path.display().to_string()}));
     }
     let mcp = json!({
@@ -110,12 +133,12 @@ pub fn run(a: SetupArgs) -> Result<i32> {
     if a.json {
         emit(&json!({"ok": true, "installed": installed, "mcp": mcp}), true);
     } else {
-        println!("Установлен skill vt:");
+        outln!("Установлен skill vt:");
         for item in &installed {
-            println!("  ✓ {} -> {}", item["agent"].as_str().unwrap_or(""), item["path"].as_str().unwrap_or(""));
+            outln!("  ✓ {} -> {}", item["agent"].as_str().unwrap_or(""), item["path"].as_str().unwrap_or(""));
         }
-        println!("\nДля подключения chrome-devtools MCP в любом агенте добавьте в конфиг MCP:");
-        println!("{}", serde_json::to_string_pretty(&mcp)?);
+        outln!("\nДля подключения chrome-devtools MCP в любом агенте добавьте в конфиг MCP:");
+        outln!("{}", serde_json::to_string_pretty(&mcp)?);
     }
     Ok(0)
 }
@@ -127,6 +150,25 @@ mod tests {
     #[test]
     fn skill_embedded() {
         assert!(SKILL_MD.contains("name: vt"));
+        for (file, contents) in REFERENCES {
+            assert!(SKILL_MD.contains(&format!("(references/{file})")));
+            assert!(!contents.trim().is_empty());
+        }
+    }
+
+    #[test]
+    fn agy_and_freehand_targets() {
+        let h = Path::new("fake-home");
+        let p = Path::new("fake-project");
+        let agents = [Agent::Agy, Agent::Freehand];
+        assert_eq!(select_targets(&agents, h, false, h), vec![
+            ("agy", h.join(".gemini/config/skills/vt/SKILL.md")),
+            ("freehand", h.join(".freehand/skills/vt/SKILL.md")),
+        ]);
+        assert_eq!(select_targets(&agents, h, true, p), vec![
+            ("agy", p.join(".agents/skills/vt/SKILL.md")),
+            ("freehand", p.join(".freehand/skills/vt/SKILL.md")),
+        ]);
     }
 
     #[test]
