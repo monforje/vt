@@ -1,0 +1,8 @@
+steps:
+  - script: |
+      await page.setContent('<h1>Загрузка</h1><input type="hidden" value="Отправлено"><input id="rate" disabled>')
+  - expect_hidden: 'input[type=hidden]'
+  - expect_text: 'Отправлено'
+  - fill: {selector: '#rate', value: '500'}
+    timeout: 550
+    soft: true

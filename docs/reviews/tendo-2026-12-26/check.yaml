@@ -1,0 +1,28 @@
+timeout: 850
+steps:
+  - script: |
+      await page.setContent(`
+        <main>
+          <h1>Тест</h1>
+          <input type="hidden" value="Только скрытое поле">
+          <textarea style="display:none">Скрытое описание</textarea>
+          <div class="notice" hidden>Заявка принята</div>
+          <div class="notice">Заявка принята</div>
+          <button>Отмена</button><dialog open><button>Отмена</button></dialog>
+        </main>`)
+  - expect_hidden: 'input'
+  - expect_text: {text: "Только скрытое поле", timeout: 300}
+    soft: true
+  - expect_text: {text: "Скрытое описание", timeout: 300}
+    soft: true
+  - expect_text: {text: "Заявка принята", timeout: 300}
+    soft: true
+  - expect_visible: {selector: ".notice", timeout: 300}
+    soft: true
+  - expect_hidden: {selector: ".notice", timeout: 300}
+    soft: true
+  - expect_visible: '.notice:not([hidden])'
+  - snap: {out: ui.txt}
+  - fill: {selector: '#absent', value: 'abc'}
+    soft: true
+  - click: 'text="Отмена"'

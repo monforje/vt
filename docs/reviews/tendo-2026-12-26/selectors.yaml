@@ -1,0 +1,35 @@
+# Независимая проверка каждого шага. После исправления неоднозначный fill
+# должен остановиться без изменения полей. Следующие проверки продолжатся.
+timeout: 1400
+steps:
+  - script: |
+      await page.setContent(`
+        <main>
+          <label>Корпус 1<input class="rate" id="one" value="100"></label>
+          <label>Корпус 2<input class="rate" id="two" value="200"></label>
+          <select aria-label="Единица" disabled><option value="m">м</option><option value="kg">кг</option></select>
+          <label>Подтверждено<input type="checkbox" disabled></label>
+          <input id="sum" readonly value="300">
+        </main>`)
+  - expect_value: {selector: '.rate', value: '100'}
+    soft: true
+  - fill: {selector: '.rate', value: '777'}
+    soft: true
+  - expect_value: {selector: '#one', value: '100'}
+    soft: true
+  - expect_value: {selector: '#two', value: '200'}
+  - select: {selector: 'select', value: 'kg'}
+    timeout: 700
+    soft: true
+  - check: 'input[type=checkbox]'
+    timeout: 700
+    soft: true
+  - fill: {selector: '#sum', value: '555'}
+    timeout: 700
+    soft: true
+  - expect_value: {selector: '#sum', value: '300'}
+  - wait_for: '.rate'
+    soft: true
+  - click: '.rate'
+    soft: true
+  - snap: {out: controls.txt}

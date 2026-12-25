@@ -1,0 +1,8 @@
+steps:
+  - script: |
+      await page.setContent('<label>Корпус 1<input id="a" class="rate"></label><label>Корпус 2<input id="b" class="rate"></label>')
+  - fill: {selector: '.rate', value: '500'}
+  - expect_value: {selector: '.rate', value: '500'}
+  - expect_value: {selector: '#a', value: '500'}
+  - expect_value: {selector: '#b', value: ''}
+  - click: '.rate'

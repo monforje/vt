@@ -1,0 +1,13 @@
+# Предложение из отзыва. В 0.2.0 ожидается отказ валидатора --strict.
+steps:
+  - script: |
+      await page.setContent(`
+        <label>Корпус 1<input id="one" class="rate" value="100"></label>
+        <label>Корпус 2<input id="two" class="rate" value="200"></label>`)
+  - fill: {selector: '.rate', nth: 1, value: '475'}
+  - expect_value: {selector: '.rate', nth: 1, value: '475'}
+  - expect_value: {selector: '#one', value: '100'}
+  - expect_value: {selector: '#two', value: '475'}
+  - fill: {selector: '.rate', nth: 0, value: '500'}
+  - expect_value: {selector: '#one', value: '500'}
+  - expect_value: {selector: '#two', value: '475'}
